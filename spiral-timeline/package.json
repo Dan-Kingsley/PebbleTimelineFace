@@ -1,0 +1,42 @@
+{
+  "name": "spiral-timeline",
+  "author": "opencode",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "Spiral Timeline",
+    "uuid": "bfe7b399-ad8d-4ebc-9da8-51cdea21ca1a",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": ["gabbro", "emery"],
+    "capabilities": ["location", "configurable"],
+    "watchapp": {
+      "watchface": true
+    },
+    "messageKeys": [
+      "TEMPERATURE",
+      "CONDITIONS",
+      "SUNRISE",
+      "SUNSET",
+      "RAIN_SLOTS",
+      "REQUEST_WEATHER",
+      "CFG_HAND_STYLE",
+      "CFG_MARKER_STYLE",
+      "CFG_RING_THICKNESS",
+      "CFG_FADE_MINUTES",
+      "CFG_SLOT_TOP",
+      "CFG_SLOT_MID",
+      "CFG_SLOT_LEFT",
+      "CFG_SLOT_RIGHT",
+      "CFG_SLOT_BOTTOM",
+      "CFG_EVENTS",
+      "CFG_USE_24H",
+      "CFG_SHOW_SECONDS"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}

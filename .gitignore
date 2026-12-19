@@ -1,0 +1,14 @@
+# Pebble build artifacts
+build/
+.lock-waf*
+*.pyc
+
+# Node
+node_modules/
+
+# macOS
+.DS_Store
+
+# Logs
+pebble-logs.txt
+.pebble-logs.pid
