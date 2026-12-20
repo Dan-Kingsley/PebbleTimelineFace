@@ -12,8 +12,10 @@ jobs:
   build-release:
     runs-on: ubuntu-latest
     steps:
+      # This repo uses SHA-256 object format (64-char commit ids). checkout@v4
+      # treats those as ref names and fails; SHA-256 support landed in v6.0.3.
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
         uses: actions/setup-python@v5
