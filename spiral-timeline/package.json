@@ -2,7 +2,9 @@
   "name": "spiral-timeline",
   "author": "opencode",
   "version": "1.0.0",
-  "keywords": ["pebble-app"],
+  "keywords": [
+    "pebble-app"
+  ],
   "private": true,
   "dependencies": {},
   "pebble": {
@@ -10,8 +12,14 @@
     "uuid": "bfe7b399-ad8d-4ebc-9da8-51cdea21ca1a",
     "sdkVersion": "3",
     "enableMultiJS": true,
-    "targetPlatforms": ["gabbro", "emery"],
-    "capabilities": ["location", "configurable"],
+    "targetPlatforms": [
+      "gabbro",
+      "emery"
+    ],
+    "capabilities": [
+      "location",
+      "configurable"
+    ],
     "watchapp": {
       "watchface": true
     },
@@ -37,6 +45,17 @@
     ],
     "resources": {
       "media": []
-    }
+    },
+    "usesPermissions": [
+      "Location",
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "api.open-meteo.com"
+          ]
+        }
+      }
+    ]
   }
 }

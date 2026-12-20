@@ -81,9 +81,12 @@ static GColor color_dim(GColor c, int pct) {
   int r = (a >> 4) & 0x3;
   int g = (a >> 2) & 0x3;
   int b = a & 0x3;
-  r = (r * pct) / 100;
-  g = (g * pct) / 100;
-  b = (b * pct) / 100;
+  // Round, and never drop a lit channel to 0: the palette has only 4 levels per
+  // channel, so truncating made dim colours like GColorDarkGray (1,1,1) vanish
+  // to black at any pct < 100 (night segments of the ring disappeared).
+  r = r ? clamp_int((r * pct + 50) / 100, 1, 3) : 0;
+  g = g ? clamp_int((g * pct + 50) / 100, 1, 3) : 0;
+  b = b ? clamp_int((b * pct + 50) / 100, 1, 3) : 0;
   GColor out;
   out.argb = (uint8_t)(0xC0 | (r << 4) | (g << 2) | b);
   return out;
@@ -752,10 +755,18 @@ static void get_widget_text(int type, struct tm *t, char *out, size_t out_sz) {
   }
 }
 
-static void draw_widget(GContext *ctx, GRect box, const char *text, GTextAlignment align) {
+// Gothic 18 when the text fits on one line in the box, otherwise Gothic 14.
+static GFont fit_font(const char *text, GRect box) {
+  GFont big = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  GSize sz = graphics_text_layout_get_content_size(text, big, GRect(0, 0, 200, 22),
+                                                   GTextOverflowModeWordWrap, GTextAlignmentLeft);
+  return (sz.w <= box.size.w) ? big : fonts_get_system_font(FONT_KEY_GOTHIC_14);
+}
+
+static void draw_widget(GContext *ctx, GRect box, const char *text, GFont font, GTextAlignment align) {
   if (!text || !text[0]) return;
   graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, text, fonts_get_system_font(FONT_KEY_GOTHIC_18), box,
+  graphics_draw_text(ctx, text, font, box,
                      GTextOverflowModeTrailingEllipsis, align, NULL);
 }
 
@@ -772,15 +783,20 @@ static void draw_widgets(GContext *ctx, GRect bounds, struct tm *t) {
   int bottom_y = h - top_y - 22;
   int mid_y = cy - 44;
   int side_y = cy - 10;
-  int side_w = 54;
   int side_inset = PBL_IF_ROUND_ELSE(ring_space + 2, ring_space - 4);
 
   GRect boxes[5];
   GTextAlignment aligns[5];
   boxes[0] = GRect(cx - 40, top_y, 80, 22);        aligns[0] = GTextAlignmentCenter; // top
   boxes[1] = GRect(cx - 40, mid_y, 80, 22);        aligns[1] = GTextAlignmentCenter; // mid
-  boxes[2] = GRect(side_inset, side_y, side_w, 22); aligns[2] = GTextAlignmentLeft;   // left
-  boxes[3] = GRect(w - side_inset - side_w, side_y, side_w, 22); aligns[3] = GTextAlignmentRight; // right
+  // Side boxes run from the dial edge to just outside the centre cap, so text is
+  // never hidden under the hub. On the narrow rectangular dial (emery) this space
+  // is tight, so let the boxes reach slightly further out and shrink the font
+  // when the text does not fit (see fit_font below).
+  int hub_clear = 8;
+  int outer_edge = side_inset - PBL_IF_ROUND_ELSE(0, 6);
+  boxes[2] = GRect(outer_edge, side_y, cx - hub_clear - outer_edge, 22); aligns[2] = GTextAlignmentLeft;   // left
+  boxes[3] = GRect(cx + hub_clear, side_y, w - outer_edge - (cx + hub_clear), 22); aligns[3] = GTextAlignmentRight; // right
   boxes[4] = GRect(cx - 50, bottom_y, 100, 22);    aligns[4] = GTextAlignmentCenter; // bottom
 
   for (int i = 0; i < 5; i++) {
@@ -789,13 +805,14 @@ static void draw_widgets(GContext *ctx, GRect bounds, struct tm *t) {
     char buf[24];
     get_widget_text(type, t, buf, sizeof(buf));
     if (buf[0]) {
+      GFont font = fit_font(buf, boxes[i]);
       // shadow for legibility over rings
       graphics_context_set_text_color(ctx, GColorBlack);
       GRect shadow = boxes[i];
       shadow.origin.y += 1;
-      graphics_draw_text(ctx, buf, fonts_get_system_font(FONT_KEY_GOTHIC_18), shadow,
+      graphics_draw_text(ctx, buf, font, shadow,
                          GTextOverflowModeTrailingEllipsis, aligns[i], NULL);
-      draw_widget(ctx, boxes[i], buf, aligns[i]);
+      draw_widget(ctx, boxes[i], buf, font, aligns[i]);
     }
   }
 
