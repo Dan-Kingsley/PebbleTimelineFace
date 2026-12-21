@@ -18,7 +18,8 @@ typedef enum {
 #define PKEY_HAND 1
 #define PKEY_MARKER 2
 #define PKEY_THICK 3
-#define PKEY_FADE 4
+#define PKEY_FADE 4        // old fade length setting; deleted on load
+#define PKEY_TIMELINE 5    // timeline length in hours: 12 (rings) or 24 (spiral)
 #define PKEY_SLOT_TOP 10
 #define PKEY_SLOT_MID 11
 #define PKEY_SLOT_LEFT 12
@@ -36,7 +37,7 @@ typedef struct {
   int hand_style;
   int marker_style;
   int ring_thickness; // px
-  int fade_minutes;   // minutes
+  int timeline_hours; // 12 or 24
   int slot[5];        // top,mid,left,right,bottom
 } Settings;
 
@@ -74,29 +75,6 @@ static GPoint polar_point(GPoint center, int32_t angle, int16_t radius) {
     .x = (int16_t)(center.x + (sin_lookup(angle) * radius / TRIG_MAX_RATIO)),
     .y = (int16_t)(center.y - (cos_lookup(angle) * radius / TRIG_MAX_RATIO))
   };
-}
-
-static GColor color_dim(GColor c, int pct) {
-  // pct 0-100. Blend toward black by scaling RGB components (0-3)
-  if (pct >= 100) return c;
-  if (pct <= 0) return GColorBlack;
-#ifdef PBL_COLOR
-  uint8_t a = c.argb;
-  int r = (a >> 4) & 0x3;
-  int g = (a >> 2) & 0x3;
-  int b = a & 0x3;
-  // Round, and never drop a lit channel to 0: the palette has only 4 levels per
-  // channel, so truncating made dim colours like GColorDarkGray (1,1,1) vanish
-  // to black at any pct < 100 (night segments of the ring disappeared).
-  r = r ? clamp_int((r * pct + 50) / 100, 1, 3) : 0;
-  g = g ? clamp_int((g * pct + 50) / 100, 1, 3) : 0;
-  b = b ? clamp_int((b * pct + 50) / 100, 1, 3) : 0;
-  GColor out;
-  out.argb = (uint8_t)(0xC0 | (r << 4) | (g << 2) | b);
-  return out;
-#else
-  return (pct > 50) ? c : GColorBlack;
-#endif
 }
 
 static int minutes_now(struct tm *t) {
@@ -188,28 +166,12 @@ static void parse_events_string(const char *str) {
   }
 }
 
-// The dial shows a 24h clock face (two 12h laps), so only the 24 hours centred on
-// now can be placed without two days landing on the same spot. Clips the event
-// to [now-12h, now+12h) and returns its ends as minutes of the local day.
-#define DIAL_HALF_WINDOW (12 * 3600)
-static bool event_dial_minutes(const Event *e, time_t now, int *start_min, int *end_min) {
-  time_t s = e->start > now - DIAL_HALF_WINDOW ? e->start : now - DIAL_HALF_WINDOW;
-  time_t en = e->end < now + DIAL_HALF_WINDOW ? e->end : now + DIAL_HALF_WINDOW;
-  if (en <= s) return false;
-  if (en - s >= 2 * DIAL_HALF_WINDOW) en -= 60; // covers the whole dial: keep start != end
-  struct tm *lt = localtime(&s);
-  *start_min = lt->tm_hour * 60 + lt->tm_min;
-  lt = localtime(&en);
-  *end_min = lt->tm_hour * 60 + lt->tm_min;
-  return *start_min != *end_min;
-}
-
 // ---------------- Settings ----------------
 static void settings_set_defaults(void) {
   s_settings.hand_style = HAND_THICK;
   s_settings.marker_style = MARK_BATONS;
   s_settings.ring_thickness = 10;
-  s_settings.fade_minutes = 60;
+  s_settings.timeline_hours = 12;
   s_settings.slot[0] = W_DATE;      // top
   s_settings.slot[1] = W_EMPTY;     // mid
   s_settings.slot[2] = W_BATTERY;   // left
@@ -222,14 +184,15 @@ static void settings_load(void) {
   if (persist_exists(PKEY_HAND)) s_settings.hand_style = persist_read_int(PKEY_HAND);
   if (persist_exists(PKEY_MARKER)) s_settings.marker_style = persist_read_int(PKEY_MARKER);
   if (persist_exists(PKEY_THICK)) s_settings.ring_thickness = persist_read_int(PKEY_THICK);
-  if (persist_exists(PKEY_FADE)) s_settings.fade_minutes = persist_read_int(PKEY_FADE);
+  if (persist_exists(PKEY_FADE)) persist_delete(PKEY_FADE); // the timeline tapers instead
+  if (persist_exists(PKEY_TIMELINE)) s_settings.timeline_hours = persist_read_int(PKEY_TIMELINE);
   if (persist_exists(PKEY_SLOT_TOP)) s_settings.slot[0] = persist_read_int(PKEY_SLOT_TOP);
   if (persist_exists(PKEY_SLOT_MID)) s_settings.slot[1] = persist_read_int(PKEY_SLOT_MID);
   if (persist_exists(PKEY_SLOT_LEFT)) s_settings.slot[2] = persist_read_int(PKEY_SLOT_LEFT);
   if (persist_exists(PKEY_SLOT_RIGHT)) s_settings.slot[3] = persist_read_int(PKEY_SLOT_RIGHT);
   if (persist_exists(PKEY_SLOT_BOTTOM)) s_settings.slot[4] = persist_read_int(PKEY_SLOT_BOTTOM);
   s_settings.ring_thickness = clamp_int(s_settings.ring_thickness, 6, 18);
-  s_settings.fade_minutes = clamp_int(s_settings.fade_minutes, 15, 180);
+  if (s_settings.timeline_hours != 24) s_settings.timeline_hours = 12;
 
   if (persist_exists(PKEY_SUNRISE)) s_sunrise = persist_read_int(PKEY_SUNRISE);
   if (persist_exists(PKEY_SUNSET)) s_sunset = persist_read_int(PKEY_SUNSET);
@@ -252,7 +215,7 @@ static void settings_save(void) {
   persist_write_int(PKEY_HAND, s_settings.hand_style);
   persist_write_int(PKEY_MARKER, s_settings.marker_style);
   persist_write_int(PKEY_THICK, s_settings.ring_thickness);
-  persist_write_int(PKEY_FADE, s_settings.fade_minutes);
+  persist_write_int(PKEY_TIMELINE, s_settings.timeline_hours);
   persist_write_int(PKEY_SLOT_TOP, s_settings.slot[0]);
   persist_write_int(PKEY_SLOT_MID, s_settings.slot[1]);
   persist_write_int(PKEY_SLOT_LEFT, s_settings.slot[2]);
@@ -260,37 +223,47 @@ static void settings_save(void) {
   persist_write_int(PKEY_SLOT_BOTTOM, s_settings.slot[4]);
 }
 
-// ---------------- Ring / spiral drawing ----------------
-// The 24h day is two 12h laps of the dial (see "The spiral" below).
+// ---------------- Timeline ----------------
+// The timeline starts under the hour hand and runs clockwise. It has two strips:
+//   sun strip (outer): day (yellow) / night (grey), blue where rain is forecast
+//   event strip (inner): calendar events, on a thin track
+// Two layouts (the "Timeline" setting):
+//   12h: two concentric rings, once round the dial.
+//   24h: the strips form one spiral arm that winds inward over two laps.
+// Both taper from full width at now to a sliver at the far end, so the thick
+// start sits beside the thin end, right where the hour hand points.
+#define RING_STEP 10       // minutes per drawn segment
+#define RING_GAP 2         // px between the rings (12h)
+#define LAP_GAP 2          // px between spiral laps (24h)
+#define RING_MARGIN 2      // px between the timeline and the screen edge
+#define RING_END_PCT 15    // width at the far end, % of full width
 
-static int32_t minute_to_angle(int minute_in_day) {
-  // 0..1439 mapped to 0..2*TRIG_MAX_ANGLE then mod TRIG_MAX_ANGLE for position on dial
-  int m = mod1440(minute_in_day);
-  int m12 = m % 720; // position within 12h
-  return (m12 * TRIG_MAX_ANGLE) / 720;
+static bool is_spiral(void) { return s_settings.timeline_hours == 24; }
+static int timeline_min(void) { return is_spiral() ? 1440 : 720; }
+
+// Strip widths. Rings get the full setting each; the spiral arm is the setting
+// wide in total, so its laps fit in about the same space.
+static int event_w(void) {
+  return is_spiral() ? s_settings.ring_thickness * 2 / 5 : s_settings.ring_thickness;
+}
+static int strip_gap(void) { return is_spiral() ? 1 : RING_GAP; }
+static int sun_w(void) {
+  return is_spiral() ? s_settings.ring_thickness - event_w() - strip_gap() : s_settings.ring_thickness;
+}
+static int arm_w(void) { return sun_w() + strip_gap() + event_w(); }
+static int lap_pitch(void) { return arm_w() + LAP_GAP; }
+// Radial space the timeline takes from the screen edge inward.
+static int ring_footprint(void) {
+  return RING_MARGIN + arm_w() + (is_spiral() ? 2 * lap_pitch() : 0);
 }
 
-static int fade_pct_for_minute(int minute_in_day, int now_min, int fade_min) {
-  // Fade in for [now, now+fade) and fade out for (now-fade, now]; 0 = hidden.
-  int d_forward = forward_diff(now_min, minute_in_day); // minutes ahead
-  int d_back = forward_diff(minute_in_day, now_min);    // minutes behind
-  if (d_forward == 0) return 100;
-  // prefer the closer direction; give a visible window on both sides
-  if (d_forward <= fade_min) {
-    // ahead: fades in as it approaches now+fade? We want fade-in as hour hand progresses toward it.
-    // i.e. far ahead within window => faint, near => strong.
-    return 20 + ((fade_min - d_forward) * 80) / fade_min;
-  }
-  if (d_back <= fade_min) {
-    // behind: just passed => strong, fades out as it gets older
-    return 20 + ((fade_min - d_back) * 80) / fade_min;
-  }
-  return 0; // outside fade window
+static int32_t minute_to_angle(int minute_in_day) {
+  // Position on the 12h dial; the hour hand uses the same mapping.
+  return ((mod1440(minute_in_day) % 720) * TRIG_MAX_ANGLE) / 720;
 }
 
 static bool is_rainy_at(int minute_in_day) {
   int slot = mod1440(minute_in_day) / 30; // 0..47
-  if (slot < 0 || slot > 47) return false;
   return s_rain_slots[slot] == '1';
 }
 
@@ -305,72 +278,58 @@ static bool is_daytime(int minute_in_day) {
   }
 }
 
-static void draw_ring_segment(GContext *ctx, GRect frame, int inset, int start_min, int end_min,
-                              GColor color, int pct) {
-  if (pct <= 0) return;
-  GColor c = color_dim(color, pct);
-  graphics_context_set_fill_color(ctx, c);
-  // graphics_fill_radial uses angles clockwise from 12 o'clock in this SDK
+// Width of a strip `ahead` minutes from now: shrinks linearly over the timeline.
+static int taper_width(int full, int ahead) {
+  int pct = 100 - ((100 - RING_END_PCT) * ahead) / timeline_min();
+  int w = (full * pct + 50) / 100;
+  return w < 1 ? 1 : w;
+}
+
+// Fills an arc `width` px thick, centred on radius r_mid, between two minutes of
+// the day (less than 12h apart).
+static void draw_arc(GContext *ctx, GPoint center, int r_mid, int width,
+                     int start_min, int end_min, GColor color) {
+  int r_out = r_mid + width / 2;
+  GRect frame = GRect(center.x - r_out, center.y - r_out, r_out * 2, r_out * 2);
   int32_t a0 = minute_to_angle(start_min);
   int32_t a1 = minute_to_angle(end_min);
-  // handle wrap: draw in two parts
-  if (end_min > start_min && (start_min % 720) / 720 == (end_min % 720) / 720 && (start_min % 720) <= (end_min % 720)) {
-    // normal case but need to be careful around 12 boundary
-  }
-  // Simpler: if a1 <= a0, it wrapped around the 12; draw two arcs
-  if (a1 <= a0) {
-    graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, inset, a0, TRIG_MAX_ANGLE);
-    graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, inset, 0, a1);
+  graphics_context_set_fill_color(ctx, color);
+  if (a1 <= a0) { // passes 12 o'clock
+    graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, width, a0, TRIG_MAX_ANGLE);
+    if (a1 > 0) graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, width, 0, a1);
   } else {
-    graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, inset, a0, a1);
+    graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, width, a0, a1);
   }
 }
 
-// ---- The spiral ----
-// One arm winds inward over the day: 00:00 starts at the outer edge at 12
-// o'clock and every 12h the arm has moved in by one arm width (+ a gap), so
-// 23:59 ends two laps further in. The arm has two strips:
-//   outer strip: day (yellow) / night (grey), tinted blue where rain is forecast
-//   inner strip: calendar events
-// The whole day is drawn dimly so the spiral is always visible; the fade window
-// around now is drawn brighter.
-#define SPIRAL_GAP 2      // px between laps
-#define SPIRAL_STEP 10    // minutes per drawn segment
-#define SPIRAL_BASE_PCT 30
-
-static int spiral_width(void) { return s_settings.ring_thickness; }
-static int event_strip_width(void) { return spiral_width() * 2 / 5; }
-static int sun_strip_width(void) { return spiral_width() - event_strip_width() - 1; }
-static int spiral_pitch(void) { return spiral_width() + SPIRAL_GAP; }
-// Radial space the spiral takes from the screen edge inward (2px margin, two
-// laps of travel, one arm width).
-static int spiral_footprint(void) { return 2 + 2 * spiral_pitch() + spiral_width(); }
-
-// Outer radius of the arm at minute m of the day (0..1440).
-static int spiral_radius(GRect bounds, int m) {
-  int outer = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - 2;
-  return outer - (spiral_pitch() * m + 360) / 720;
+// Centre radius of a strip `ahead` minutes from now. The spiral moves in by
+// one lap pitch every 12h.
+static int strip_mid(GRect bounds, bool event_strip, int ahead) {
+  int r = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - RING_MARGIN;
+  if (is_spiral()) r -= (lap_pitch() * ahead + 360) / 720;
+  return event_strip ? r - sun_w() - strip_gap() - event_w() / 2 : r - sun_w() / 2;
 }
 
-// Fills the band [r_outer - thickness, r_outer] between two minutes of the day.
-static void draw_band(GContext *ctx, GPoint center, int r_outer, int thickness,
-                      int start_min, int end_min, GColor color, int pct) {
-  GRect frame = GRect(center.x - r_outer, center.y - r_outer, r_outer * 2, r_outer * 2);
-  draw_ring_segment(ctx, frame, thickness, mod1440(start_min), mod1440(end_min), color, pct);
-}
-
-// Segments overlap the next by a minute: abutting anti-aliased arcs leave hairline
-// gaps. The last one stops at midnight, where the spiral jumps back out.
-static int seg_end(int m) {
-  return m + SPIRAL_STEP + 1 > 1440 ? 1440 : m + SPIRAL_STEP + 1;
+// Draws [from, to) minutes ahead of now on one strip, split into RING_STEP
+// pieces so the width (and the spiral's radius) follows the timeline. Each piece
+// runs a minute past its end (abutting anti-aliased arcs leave hairline gaps),
+// and pieces are drawn far to near so the wider piece covers the seam.
+static void draw_strip_span(GContext *ctx, GRect bounds, GPoint center, bool event_strip,
+                            int now_min, int from, int to, int full_width, GColor color) {
+  if (to <= from) return;
+  for (int d = ((to - 1) / RING_STEP) * RING_STEP; d + RING_STEP > from; d -= RING_STEP) {
+    int s = d > from ? d : from;
+    int e = d + RING_STEP < to ? d + RING_STEP : to;
+    int mid = (s + e) / 2;
+    int w = taper_width(full_width, mid);
+    draw_arc(ctx, center, strip_mid(bounds, event_strip, mid), w,
+             now_min + s, now_min + (e < timeline_min() ? e + 1 : e), color);
+  }
 }
 
 static void draw_sun_strip(GContext *ctx, GRect bounds, GPoint center, int now_min) {
-  int fade = s_settings.fade_minutes;
-  for (int m = 0; m < 1440; m += SPIRAL_STEP) {
-    int mid = m + SPIRAL_STEP / 2;
-    int pct = fade_pct_for_minute(mid, now_min, fade);
-    if (pct < SPIRAL_BASE_PCT) pct = SPIRAL_BASE_PCT;
+  for (int d = timeline_min() - RING_STEP; d >= 0; d -= RING_STEP) { // far to near, see draw_strip_span
+    int mid = now_min + d + RING_STEP / 2;
     bool day = is_daytime(mid);
 #ifdef PBL_COLOR
     GColor c = is_rainy_at(mid) ? (day ? GColorVividCerulean : GColorCobaltBlue)
@@ -378,56 +337,41 @@ static void draw_sun_strip(GContext *ctx, GRect bounds, GPoint center, int now_m
 #else
     GColor c = day ? GColorWhite : GColorDarkGray;
 #endif
-    draw_band(ctx, center, spiral_radius(bounds, mid), sun_strip_width(), m, seg_end(m), c, pct);
+    draw_strip_span(ctx, bounds, center, false, now_min, d, d + RING_STEP, sun_w(), c);
   }
 }
 
 static void draw_event_strip(GContext *ctx, GRect bounds, GPoint center, int now_min) {
-  int fade = s_settings.fade_minutes;
-  int inset = sun_strip_width() + 1; // event strip starts this far inside the arm's outer edge
-  int width = event_strip_width();
-
-  // Where each event sits on the dial right now (minutes of day), or not at all.
+  int span = timeline_min();
   time_t now = time(NULL);
+  // Each event as minutes ahead of now, clipped to the timeline.
   int ev_s[MAX_EVENTS], ev_e[MAX_EVENTS];
-  bool ev_on[MAX_EVENTS];
   for (int i = 0; i < s_event_count; i++) {
-    ev_on[i] = event_dial_minutes(&s_events[i], now, &ev_s[i], &ev_e[i]);
+    long s = (long)(s_events[i].start - now) / 60;
+    long e = (long)(s_events[i].end - now) / 60;
+    ev_s[i] = s < 0 ? 0 : (s > span ? span : (int)s);
+    ev_e[i] = e < 0 ? 0 : (e > span ? span : (int)e);
   }
 
-  // Faint empty track near now, so the strip is visible between events.
-  for (int m = 0; m < 1440; m += SPIRAL_STEP) {
-    int mid = m + SPIRAL_STEP / 2;
-    int pct = fade_pct_for_minute(mid, now_min, fade);
-    if (pct <= 0) continue;
+  // Thin track between events, so the strip is visible when the calendar is empty.
+  for (int d = span - RING_STEP; d >= 0; d -= RING_STEP) {
+    int mid = d + RING_STEP / 2;
     bool covered = false;
     for (int i = 0; i < s_event_count && !covered; i++) {
-      if (!ev_on[i]) continue;
-      if (ev_s[i] < ev_e[i]) covered = mid >= ev_s[i] && mid < ev_e[i];
-      else covered = mid >= ev_s[i] || mid < ev_e[i];
+      covered = mid >= ev_s[i] && mid < ev_e[i];
     }
-    if (covered) continue;
-    draw_band(ctx, center, spiral_radius(bounds, mid) - inset, width, m, seg_end(m),
-              GColorDarkGray, pct / 4);
+    if (!covered) {
+      draw_strip_span(ctx, bounds, center, true, now_min, d, d + RING_STEP,
+                      (event_w() + 1) / 2, GColorDarkGray);
+    }
   }
 
-  // Events, split at segment boundaries so each piece follows the spiral.
   for (int i = 0; i < s_event_count; i++) {
-    if (!ev_on[i]) continue;
-    int es = ev_s[i];
-    int ee = ev_e[i];
-    if (ee <= es) ee += 1440;          // crosses midnight
-    if (ee - es > 4) ee -= 2;          // small gap before the next event
-    for (int m = es; m < ee; ) {
-      int next = (m / SPIRAL_STEP + 1) * SPIRAL_STEP;
-      int ce = next < ee ? next : ee;
-      int mid = mod1440((m + ce) / 2);
-      int pct = fade_pct_for_minute(mid, now_min, fade);
-      if (pct < SPIRAL_BASE_PCT) pct = SPIRAL_BASE_PCT;
-      draw_band(ctx, center, spiral_radius(bounds, mid) - inset, width, m, ce < ee ? ce + 1 : ce,
-                s_events[i].color, pct);
-      m = ce;
-    }
+    int s = ev_s[i];
+    int e = ev_e[i];
+    if (e <= s) continue;
+    if (e - s > 4 && e < span) e -= 2; // small gap before the next event
+    draw_strip_span(ctx, bounds, center, true, now_min, s, e, event_w(), s_events[i].color);
   }
 }
 
@@ -442,7 +386,7 @@ static const char *hour_numeral(int h) {
 }
 
 static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12) {
-  int radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - spiral_footprint() - 4;
+  int radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - ring_footprint() - 4;
   if (radius < 40) radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - 30;
 
   graphics_context_set_text_color(ctx, GColorWhite);
@@ -610,7 +554,7 @@ static void draw_hand(GContext *ctx, GPoint center, int32_t angle, int16_t lengt
 }
 
 static void draw_hands(GContext *ctx, GRect bounds, GPoint center, struct tm *t) {
-  int radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - spiral_footprint() - 8;
+  int radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - ring_footprint() - 8;
   if (radius < 35) radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - 34;
 
   int minute = t->tm_min;
@@ -765,10 +709,10 @@ static void draw_widgets(GContext *ctx, GRect bounds, struct tm *t) {
   int cy = h / 2;
 
   // Compute safe inward positions (round-safe). Keep away from ring edges.
-  int ring_space = spiral_footprint() + 8;
-  // Top/bottom widgets sit just inside the spiral, measured from the centre
+  int ring_space = ring_footprint() + 8;
+  // Top/bottom widgets sit just inside the timeline, measured from the centre
   // (emery is taller than wide, so the screen edge is the wrong reference).
-  int inner_r = (w < h ? w : h) / 2 - spiral_footprint();
+  int inner_r = (w < h ? w : h) / 2 - ring_footprint();
   int top_y = cy - inner_r + 8;          // clear of the 12 o'clock marker
   int bottom_y = cy + inner_r - 8 - 24;  // clear of the 6 o'clock marker
   int mid_y = cy - 44;
@@ -825,7 +769,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_stroke_width(ctx, 1);
 
   time_t temp = time(NULL);
-  // Copy: localtime() returns a shared struct that event_dial_minutes() reuses.
+  // Copy: localtime() returns a shared struct.
   struct tm *lt = localtime(&temp);
   if (!lt) return;
   struct tm now_tm = *lt;
@@ -881,8 +825,8 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   if (t_marker) { s_settings.marker_style = tuple_int(t_marker); config_changed = true; }
   Tuple *t_thick = dict_find(iter, MESSAGE_KEY_CFG_RING_THICKNESS);
   if (t_thick) { s_settings.ring_thickness = tuple_int(t_thick); config_changed = true; }
-  Tuple *t_fade = dict_find(iter, MESSAGE_KEY_CFG_FADE_MINUTES);
-  if (t_fade) { s_settings.fade_minutes = tuple_int(t_fade); config_changed = true; }
+  Tuple *t_timeline = dict_find(iter, MESSAGE_KEY_CFG_TIMELINE_HOURS);
+  if (t_timeline) { s_settings.timeline_hours = tuple_int(t_timeline); config_changed = true; }
 
   Tuple *t_top = dict_find(iter, MESSAGE_KEY_CFG_SLOT_TOP);
   if (t_top) { s_settings.slot[0] = tuple_int(t_top); config_changed = true; }
@@ -925,7 +869,7 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
 
   if (config_changed) {
     s_settings.ring_thickness = clamp_int(s_settings.ring_thickness, 6, 18);
-    s_settings.fade_minutes = clamp_int(s_settings.fade_minutes, 15, 180);
+    if (s_settings.timeline_hours != 24) s_settings.timeline_hours = 12;
     settings_save();
   }
 

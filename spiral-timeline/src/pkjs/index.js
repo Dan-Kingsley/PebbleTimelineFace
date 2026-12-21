@@ -125,7 +125,7 @@ function getStoredConfig() {
   var raw = localStorage.getItem('spiralConfig');
   if (!raw) {
     return {
-      hand: '1', marker: '1', thickness: 10, fade: 60,
+      hand: '1', marker: '1', thickness: 10, timeline: '12',
       slotTop: '2', slotMid: '0', slotLeft: '1', slotRight: '9', slotBottom: '4'
     };
   }
@@ -149,8 +149,8 @@ function buildConfigUrl() {
     '</head><body><h2>Spiral Timeline</h2>' +
     '<label>Hand style<select id="hand"><option value="0">Thin</option><option value="1">Thick</option><option value="2">Rounded</option><option value="3">Arrow</option><option value="4">Spiky</option><option value="5">Baton + dot</option></select></label>' +
     '<label>Marker style<select id="marker"><option value="0">Dots</option><option value="1">Batons</option><option value="2">Numerals 3/6/9/12</option><option value="3">Full numerals</option><option value="4">Minimal</option><option value="5">Focus (current hour only)</option></select></label>' +
-    '<label>Spiral width (px)<input id="thickness" type="number" min="6" max="18" value="10"></label>' +
-    '<label>Fade length (minutes)<input id="fade" type="number" min="15" max="180" step="15" value="60"></label>' +
+    '<label>Timeline<select id="timeline"><option value="12">Next 12 hours (rings)</option><option value="24">Next 24 hours (spiral)</option></select></label>' +
+    '<label>Ring width (px)<input id="thickness" type="number" min="6" max="18" value="10"></label>' +
     '<label>Top widget<select id="slotTop"></select></label>' +
     '<label>Middle (above center)<select id="slotMid"></select></label>' +
     '<label>Left widget<select id="slotLeft"></select></label>' +
@@ -164,10 +164,10 @@ function buildConfigUrl() {
     '["slotTop","slotMid","slotLeft","slotRight","slotBottom"].forEach(fill);' +
     'var cfg=' + JSON.stringify(cfg) + ';' +
     'function setv(id,v){var e=document.getElementById(id); if(e) e.value=String(v);}'+
-    'setv("hand",cfg.hand);setv("marker",cfg.marker);setv("thickness",cfg.thickness);setv("fade",cfg.fade);' +
+    'setv("hand",cfg.hand);setv("marker",cfg.marker);setv("thickness",cfg.thickness);setv("timeline",cfg.timeline||"12");' +
     'setv("slotTop",cfg.slotTop);setv("slotMid",cfg.slotMid);setv("slotLeft",cfg.slotLeft);setv("slotRight",cfg.slotRight);setv("slotBottom",cfg.slotBottom);' +
     'document.getElementById("save").onclick=function(){' +
-    'var out={hand:hand.value,marker:marker.value,thickness:thickness.value,fade:fade.value,slotTop:slotTop.value,slotMid:slotMid.value,slotLeft:slotLeft.value,slotRight:slotRight.value,slotBottom:slotBottom.value};' +
+    'var out={hand:hand.value,marker:marker.value,thickness:thickness.value,timeline:timeline.value,slotTop:slotTop.value,slotMid:slotMid.value,slotLeft:slotLeft.value,slotRight:slotRight.value,slotBottom:slotBottom.value};' +
     'location.href="pebblejs://close#"+encodeURIComponent(JSON.stringify(out));' +
     '};' +
     '</script></body></html>';
@@ -187,7 +187,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
     'CFG_HAND_STYLE': parseInt(cfg.hand, 10) || 0,
     'CFG_MARKER_STYLE': parseInt(cfg.marker, 10) || 0,
     'CFG_RING_THICKNESS': parseInt(cfg.thickness, 10) || 10,
-    'CFG_FADE_MINUTES': parseInt(cfg.fade, 10) || 60,
+    'CFG_TIMELINE_HOURS': parseInt(cfg.timeline, 10) === 24 ? 24 : 12,
     'CFG_SLOT_TOP': parseInt(cfg.slotTop, 10) || 0,
     'CFG_SLOT_MID': parseInt(cfg.slotMid, 10) || 0,
     'CFG_SLOT_LEFT': parseInt(cfg.slotLeft, 10) || 0,
@@ -205,7 +205,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
 var MAX_EVENTS = 8;          // matches MAX_EVENTS in main.c
 var TITLE_MAX_BYTES = 15;    // Event.title is char[16]
 var WIRE_MAX_BYTES = 250;    // one persist string on the watch (256 incl. NUL)
-var KEEP_ENDED_MS = 3 * 60 * 60 * 1000; // the ring fades events out for up to 3h
+var KEEP_ENDED_MS = 3 * 60 * 60 * 1000; // keep recently ended events a while
 var lastCalendarWire = null;
 var calendarEvents = [];     // [{s, e, t}] in ms, from the latest update
 var recentlyEnded = loadRecentlyEnded();
@@ -247,7 +247,7 @@ function eventsFromEnvelope(envelope) {
 }
 
 // The plugin only lists events that haven't ended. Keep ones that just ended so
-// the ring can fade them out; an event that vanished before its end was deleted.
+// they aren't lost while the phone catches up; an event that vanished before its end was deleted.
 function updateRecentlyEnded(previous, current, now) {
   var stillListed = {};
   current.forEach(function(ev) { stillListed[eventKey(ev)] = true; });
