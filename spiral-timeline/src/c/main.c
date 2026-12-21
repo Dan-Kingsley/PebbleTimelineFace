@@ -492,6 +492,18 @@ static void draw_event_strip(GContext *ctx, GRect bounds, GPoint center, int now
 }
 
 // ---------------- Markers & hands ----------------
+// Focus mode: distance of the dots (and the current-hour number that replaces
+// one) inside the marker radius. Far enough in that the number clears the ring.
+#define FOCUS_INSET 10
+// Widgets stay this far inside the ring so they never cover a numeral.
+#define NUMERAL_CLEAR_V 30 // above/below: clears "12" and "6"
+#define NUMERAL_CLEAR_H 24 // beside: "3" and "9" are narrow
+
+static bool shows_numerals(void) {
+  int m = s_settings.marker_style;
+  return m == MARK_NUM_3_6_9_12 || m == MARK_NUM_FULL || m == MARK_FOCUS;
+}
+
 static const char *hour_numeral(int h) {
   switch (h) {
     case 0: return "12"; case 1: return "1"; case 2: return "2"; case 3: return "3";
@@ -507,10 +519,6 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
 
   graphics_context_set_text_color(ctx, s_theme.fg);
   for (int i = 0; i < 12; i++) {
-    // The 3 and 9 o'clock markers sit under the side widgets: leave them out
-    // when a widget is there, as a complication replaces a numeral.
-    if (i == 3 && s_settings.slot[3] != W_EMPTY) continue;
-    if (i == 9 && s_settings.slot[2] != W_EMPTY) continue;
     int32_t angle = (i * TRIG_MAX_ANGLE) / 12;
     bool is_cardinal = (i % 3 == 0);
     int marker_outer = radius;
@@ -571,14 +579,15 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
       case MARK_FOCUS: {
         // show only current hour number; others as dots
         int current = hour_12 % 12;
+        // The number takes the place of its dot: both are centred on the same point.
+        GPoint p = polar_point(center, angle, radius - FOCUS_INSET);
         if (i == current) {
-          GPoint p = polar_point(center, angle, radius - 12);
           const char *num = hour_numeral(i);
-          GRect box = GRect(p.x - 12, p.y - 12, 24, 24);
+          // Gothic 24 draws digits ~8px below the box top; shift up to centre them on p.
+          GRect box = GRect(p.x - 16, p.y - 16, 32, 28);
           graphics_draw_text(ctx, num, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD), box,
                              GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
         } else {
-          GPoint p = polar_point(center, angle, radius - 4);
           graphics_context_set_fill_color(ctx, s_theme.fg_faint);
           graphics_fill_circle(ctx, p, is_cardinal ? 2 : 1);
         }
@@ -948,12 +957,16 @@ static void draw_widgets(GContext *ctx, GRect bounds, struct tm *t) {
   // the dial rather than the edge. Measured from the centre (emery is taller
   // than wide, so the screen edge is the wrong reference).
   int inner_r = (w < h ? w : h) / 2 - ring_footprint();
-  int top_y = cy - inner_r + 16;         // clear of the 12 o'clock marker
-  int bottom_y = cy + inner_r - 16 - 22; // clear of the 6 o'clock marker
+  // With numerals, widgets move further in so they never cover one.
+  bool nums = shows_numerals();
+  int clear_v = nums ? NUMERAL_CLEAR_V : 16;
+  int clear_h = nums ? NUMERAL_CLEAR_H : PBL_IF_ROUND_ELSE(16, 12);
+  int top_y = cy - inner_r + clear_v - (nums ? 4 : 0); // clear of the 12 o'clock marker
+  int bottom_y = cy + inner_r - clear_v - 22;          // clear of the 6 o'clock marker
   int mid_y = cy - 44;
   if (mid_y < top_y + 20) mid_y = top_y + 20; // below the top widget
   int side_y = cy - 11;
-  int outer_edge = cx - inner_r + PBL_IF_ROUND_ELSE(16, 12);
+  int outer_edge = cx - inner_r + clear_h;     // clear of the 3/9 markers
   int hub_clear = 8; // keep text out from under the centre cap
 
   GRect boxes[5];
