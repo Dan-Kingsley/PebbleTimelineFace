@@ -14,12 +14,16 @@ typedef enum {
   W_EMPTY=0, W_BATTERY=1, W_DATE=2, W_DAY=3, W_DAY_DATE=4, W_DIGITAL_12=5, W_DIGITAL_24=6,
   W_NEXT_EVENT=7, W_TIME_TO_NEXT=8, W_NEXT_SUN=9
 } WidgetType;
+typedef enum { RAIN_FILL = 0, RAIN_BORDER = 1, RAIN_LINE = 2, RAIN_STRIPES = 3 } RainStyle;
+typedef enum { THEME_AUTO = 0, THEME_DAY = 1, THEME_NIGHT = 2 } ThemeMode;
 
 #define PKEY_HAND 1
 #define PKEY_MARKER 2
 #define PKEY_THICK 3
 #define PKEY_FADE 4        // old fade length setting; deleted on load
 #define PKEY_TIMELINE 5    // timeline length in hours: 12 (rings) or 24 (spiral)
+#define PKEY_RAIN_STYLE 6
+#define PKEY_THEME 7
 #define PKEY_SLOT_TOP 10
 #define PKEY_SLOT_MID 11
 #define PKEY_SLOT_LEFT 12
@@ -38,10 +42,23 @@ typedef struct {
   int marker_style;
   int ring_thickness; // px
   int timeline_hours; // 12 or 24
+  int rain_style;     // RainStyle
+  int theme;          // ThemeMode
   int slot[5];        // top,mid,left,right,bottom
 } Settings;
 
 static Settings s_settings;
+
+// Colours for the current theme (day = light face, night = dark face), set at
+// the start of each redraw by theme_update().
+typedef struct {
+  bool light;
+  GColor bg, fg, fg_dim, fg_faint; // text/markers, strongest to faintest
+  GColor track;                    // empty event track
+  GColor night;                    // night on the sun strip
+  GColor minute;                   // minute hand
+} Theme;
+static Theme s_theme;
 
 // A calendar event from the phone (PebbleKit JS reads the Pebble app's built-in
 // calendar/event plugin source). Times are absolute so a stored event never
@@ -50,7 +67,7 @@ typedef struct {
   time_t start;
   time_t end;
   char title[16];
-  GColor color;
+  uint8_t color_idx; // see event_color()
 } Event;
 
 #define MAX_EVENTS 8
@@ -96,8 +113,18 @@ static int forward_diff(int from, int to) {
 }
 
 // ---------------- Events parsing ----------------
-static GColor event_color_for_index(int idx) {
+static GColor event_color(int idx) {
 #ifdef PBL_COLOR
+  if (s_theme.light) { // darker shades that read on white
+    switch (idx % 6) {
+      case 0: return GColorCobaltBlue;
+      case 1: return GColorIslamicGreen;
+      case 2: return GColorOrange;
+      case 3: return GColorFashionMagenta;
+      case 4: return GColorWindsorTan;
+      default: return GColorVividViolet;
+    }
+  }
   switch (idx % 6) {
     case 0: return GColorVividCerulean;
     case 1: return GColorMintGreen;
@@ -107,7 +134,7 @@ static GColor event_color_for_index(int idx) {
     default: return GColorBabyBlueEyes;
   }
 #else
-  return GColorWhite;
+  return s_theme.fg;
 #endif
 }
 
@@ -161,7 +188,7 @@ static void parse_events_string(const char *str) {
     // Colour from the title, so an event keeps its colour as others come and go.
     unsigned int h = 0;
     for (const char *c = e->title; *c; c++) h = h * 31 + (unsigned char)*c;
-    e->color = event_color_for_index((int)(h % 6));
+    e->color_idx = (uint8_t)(h % 6);
     s_event_count++;
   }
 }
@@ -172,6 +199,8 @@ static void settings_set_defaults(void) {
   s_settings.marker_style = MARK_BATONS;
   s_settings.ring_thickness = 10;
   s_settings.timeline_hours = 12;
+  s_settings.rain_style = RAIN_FILL;
+  s_settings.theme = THEME_AUTO;
   s_settings.slot[0] = W_DATE;      // top
   s_settings.slot[1] = W_EMPTY;     // mid
   s_settings.slot[2] = W_BATTERY;   // left
@@ -186,6 +215,8 @@ static void settings_load(void) {
   if (persist_exists(PKEY_THICK)) s_settings.ring_thickness = persist_read_int(PKEY_THICK);
   if (persist_exists(PKEY_FADE)) persist_delete(PKEY_FADE); // the timeline tapers instead
   if (persist_exists(PKEY_TIMELINE)) s_settings.timeline_hours = persist_read_int(PKEY_TIMELINE);
+  if (persist_exists(PKEY_RAIN_STYLE)) s_settings.rain_style = persist_read_int(PKEY_RAIN_STYLE);
+  if (persist_exists(PKEY_THEME)) s_settings.theme = persist_read_int(PKEY_THEME);
   if (persist_exists(PKEY_SLOT_TOP)) s_settings.slot[0] = persist_read_int(PKEY_SLOT_TOP);
   if (persist_exists(PKEY_SLOT_MID)) s_settings.slot[1] = persist_read_int(PKEY_SLOT_MID);
   if (persist_exists(PKEY_SLOT_LEFT)) s_settings.slot[2] = persist_read_int(PKEY_SLOT_LEFT);
@@ -193,6 +224,8 @@ static void settings_load(void) {
   if (persist_exists(PKEY_SLOT_BOTTOM)) s_settings.slot[4] = persist_read_int(PKEY_SLOT_BOTTOM);
   s_settings.ring_thickness = clamp_int(s_settings.ring_thickness, 6, 18);
   if (s_settings.timeline_hours != 24) s_settings.timeline_hours = 12;
+  s_settings.rain_style = clamp_int(s_settings.rain_style, RAIN_FILL, RAIN_STRIPES);
+  s_settings.theme = clamp_int(s_settings.theme, THEME_AUTO, THEME_NIGHT);
 
   if (persist_exists(PKEY_SUNRISE)) s_sunrise = persist_read_int(PKEY_SUNRISE);
   if (persist_exists(PKEY_SUNSET)) s_sunset = persist_read_int(PKEY_SUNSET);
@@ -216,6 +249,8 @@ static void settings_save(void) {
   persist_write_int(PKEY_MARKER, s_settings.marker_style);
   persist_write_int(PKEY_THICK, s_settings.ring_thickness);
   persist_write_int(PKEY_TIMELINE, s_settings.timeline_hours);
+  persist_write_int(PKEY_RAIN_STYLE, s_settings.rain_style);
+  persist_write_int(PKEY_THEME, s_settings.theme);
   persist_write_int(PKEY_SLOT_TOP, s_settings.slot[0]);
   persist_write_int(PKEY_SLOT_MID, s_settings.slot[1]);
   persist_write_int(PKEY_SLOT_LEFT, s_settings.slot[2]);
@@ -278,6 +313,27 @@ static bool is_daytime(int minute_in_day) {
   }
 }
 
+static void theme_update(int now_min) {
+  s_theme.light = s_settings.theme == THEME_DAY ||
+                  (s_settings.theme == THEME_AUTO && is_daytime(now_min));
+#ifdef PBL_COLOR
+  if (s_theme.light) {
+    s_theme = (Theme){ .light = true, .bg = GColorWhite, .fg = GColorBlack,
+      .fg_dim = GColorDarkGray, .fg_faint = GColorLightGray, .track = GColorLightGray,
+      .night = GColorDarkGray, .minute = GColorCobaltBlue };
+  } else {
+    s_theme = (Theme){ .light = false, .bg = GColorBlack, .fg = GColorWhite,
+      .fg_dim = GColorLightGray, .fg_faint = GColorDarkGray, .track = GColorDarkGray,
+      .night = GColorLightGray, .minute = GColorPictonBlue };
+  }
+#else
+  bool l = s_theme.light;
+  s_theme = (Theme){ .light = l, .bg = l ? GColorWhite : GColorBlack, .fg = l ? GColorBlack : GColorWhite,
+    .fg_dim = l ? GColorBlack : GColorWhite, .fg_faint = GColorDarkGray, .track = GColorDarkGray,
+    .night = GColorDarkGray, .minute = l ? GColorBlack : GColorWhite };
+#endif
+}
+
 // Width of a strip `ahead` minutes from now: shrinks linearly over the timeline.
 static int taper_width(int full, int ahead) {
   int pct = 100 - ((100 - RING_END_PCT) * ahead) / timeline_min();
@@ -285,11 +341,11 @@ static int taper_width(int full, int ahead) {
   return w < 1 ? 1 : w;
 }
 
-// Fills an arc `width` px thick, centred on radius r_mid, between two minutes of
-// the day (less than 12h apart).
-static void draw_arc(GContext *ctx, GPoint center, int r_mid, int width,
-                     int start_min, int end_min, GColor color) {
-  int r_out = r_mid + width / 2;
+// Fills an arc from radius r_out inward `width` px, between two minutes of the
+// day (less than 12h apart).
+static void draw_arc_out(GContext *ctx, GPoint center, int r_out, int width,
+                         int start_min, int end_min, GColor color) {
+  if (width < 1) return;
   GRect frame = GRect(center.x - r_out, center.y - r_out, r_out * 2, r_out * 2);
   int32_t a0 = minute_to_angle(start_min);
   int32_t a1 = minute_to_angle(end_min);
@@ -300,6 +356,12 @@ static void draw_arc(GContext *ctx, GPoint center, int r_mid, int width,
   } else {
     graphics_fill_radial(ctx, frame, GOvalScaleModeFitCircle, width, a0, a1);
   }
+}
+
+// Same, centred on radius r_mid.
+static void draw_arc(GContext *ctx, GPoint center, int r_mid, int width,
+                     int start_min, int end_min, GColor color) {
+  draw_arc_out(ctx, center, r_mid + width / 2, width, start_min, end_min, color);
 }
 
 // Centre radius of a strip `ahead` minutes from now. The spiral moves in by
@@ -327,17 +389,65 @@ static void draw_strip_span(GContext *ctx, GRect bounds, GPoint center, bool eve
   }
 }
 
+#ifdef PBL_COLOR
+#define RAIN_DAY GColorVividCerulean
+#define RAIN_NIGHT GColorCobaltBlue
+#else
+#define RAIN_DAY GColorBlack
+#define RAIN_NIGHT GColorWhite
+#endif
+
+// Rain marks on one RING_STEP block of the sun strip, drawn over the day/night
+// colour (see the "Rain" setting).
+static void draw_rain_block(GContext *ctx, GRect bounds, GPoint center, int now_min, int d) {
+  int mid = d + RING_STEP / 2;
+  GColor rain = is_daytime(now_min + mid) ? RAIN_DAY : RAIN_NIGHT;
+  int w = taper_width(sun_w(), mid);
+  int r_out = strip_mid(bounds, false, mid) + w / 2;
+  int s = now_min + d;
+  int e = now_min + d + RING_STEP + (d + RING_STEP < timeline_min() ? 1 : 0);
+  switch (s_settings.rain_style) {
+    case RAIN_BORDER: {   // a band along both edges
+      int b = w >= 9 ? 3 : (w >= 5 ? 2 : 1);
+      if (w <= 2 * b) { draw_arc_out(ctx, center, r_out, w, s, e, rain); break; }
+      draw_arc_out(ctx, center, r_out, b, s, e, rain);
+      draw_arc_out(ctx, center, r_out - w + b, b, s, e, rain);
+      break;
+    }
+    case RAIN_LINE: {     // a line along the middle
+      int lw = w / 3 < 2 ? (w < 2 ? w : 2) : w / 3;
+      draw_arc_out(ctx, center, r_out - (w - lw) / 2, lw, s, e, rain);
+      break;
+    }
+    case RAIN_STRIPES: {  // bars across the strip, 3 of every 7 minutes of the day
+      int end = now_min + timeline_min();
+      for (int m = s; m < now_min + d + RING_STEP; m++) {
+        if (m % 7) continue;
+        draw_arc_out(ctx, center, r_out, w, m, m + 3 < end ? m + 3 : end, rain);
+      }
+      break;
+    }
+    default: break;       // RAIN_FILL is drawn as the strip colour
+  }
+}
+
 static void draw_sun_strip(GContext *ctx, GRect bounds, GPoint center, int now_min) {
+  bool fill = s_settings.rain_style == RAIN_FILL;
   for (int d = timeline_min() - RING_STEP; d >= 0; d -= RING_STEP) { // far to near, see draw_strip_span
     int mid = now_min + d + RING_STEP / 2;
     bool day = is_daytime(mid);
 #ifdef PBL_COLOR
-    GColor c = is_rainy_at(mid) ? (day ? GColorVividCerulean : GColorCobaltBlue)
-                                : (day ? GColorChromeYellow : GColorLightGray);
+    GColor c = day ? GColorChromeYellow : s_theme.night;
 #else
-    GColor c = day ? GColorWhite : GColorDarkGray;
+    GColor c = day ? s_theme.fg : GColorDarkGray;
 #endif
+    if (fill && is_rainy_at(mid)) c = day ? RAIN_DAY : RAIN_NIGHT;
     draw_strip_span(ctx, bounds, center, false, now_min, d, d + RING_STEP, sun_w(), c);
+  }
+  // Second pass so the next block's overlap can't cut into the rain marks.
+  if (fill) return;
+  for (int d = timeline_min() - RING_STEP; d >= 0; d -= RING_STEP) {
+    if (is_rainy_at(now_min + d + RING_STEP / 2)) draw_rain_block(ctx, bounds, center, now_min, d);
   }
 }
 
@@ -362,7 +472,7 @@ static void draw_event_strip(GContext *ctx, GRect bounds, GPoint center, int now
     }
     if (!covered) {
       draw_strip_span(ctx, bounds, center, true, now_min, d, d + RING_STEP,
-                      (event_w() + 1) / 2, GColorDarkGray);
+                      (event_w() + 1) / 2, s_theme.track);
     }
   }
 
@@ -371,7 +481,7 @@ static void draw_event_strip(GContext *ctx, GRect bounds, GPoint center, int now
     int e = ev_e[i];
     if (e <= s) continue;
     if (e - s > 4 && e < span) e -= 2; // small gap before the next event
-    draw_strip_span(ctx, bounds, center, true, now_min, s, e, event_w(), s_events[i].color);
+    draw_strip_span(ctx, bounds, center, true, now_min, s, e, event_w(), event_color(s_events[i].color_idx));
   }
 }
 
@@ -389,7 +499,7 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
   int radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - ring_footprint() - 4;
   if (radius < 40) radius = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - 30;
 
-  graphics_context_set_text_color(ctx, GColorWhite);
+  graphics_context_set_text_color(ctx, s_theme.fg);
   for (int i = 0; i < 12; i++) {
     // The 3 and 9 o'clock markers sit under the side widgets: leave them out
     // when a widget is there, as a complication replaces a numeral.
@@ -405,9 +515,9 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
         int r = is_cardinal ? 3 : 2;
         GPoint p = polar_point(center, angle, radius - 4);
 #ifdef PBL_COLOR
-        graphics_context_set_fill_color(ctx, is_cardinal ? GColorWhite : GColorLightGray);
+        graphics_context_set_fill_color(ctx, is_cardinal ? s_theme.fg : s_theme.fg_dim);
 #else
-        graphics_context_set_fill_color(ctx, GColorWhite);
+        graphics_context_set_fill_color(ctx, s_theme.fg);
 #endif
         graphics_fill_circle(ctx, p, r);
         break;
@@ -415,7 +525,7 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
       case MARK_BATONS: {
         GPoint p1 = polar_point(center, angle, marker_inner);
         GPoint p2 = polar_point(center, angle, marker_outer);
-        graphics_context_set_stroke_color(ctx, GColorWhite);
+        graphics_context_set_stroke_color(ctx, s_theme.fg);
         graphics_context_set_stroke_width(ctx, is_cardinal ? 3 : 1);
         graphics_draw_line(ctx, p1, p2);
         break;
@@ -429,7 +539,7 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
                              GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
         } else {
           GPoint p = polar_point(center, angle, radius - 4);
-          graphics_context_set_fill_color(ctx, GColorLightGray);
+          graphics_context_set_fill_color(ctx, s_theme.fg_dim);
           graphics_fill_circle(ctx, p, 1);
         }
         break;
@@ -446,7 +556,7 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
         if (is_cardinal) {
           GPoint p1 = polar_point(center, angle, marker_inner);
           GPoint p2 = polar_point(center, angle, marker_outer);
-          graphics_context_set_stroke_color(ctx, GColorLightGray);
+          graphics_context_set_stroke_color(ctx, s_theme.fg_dim);
           graphics_context_set_stroke_width(ctx, 2);
           graphics_draw_line(ctx, p1, p2);
         }
@@ -463,7 +573,7 @@ static void draw_markers(GContext *ctx, GRect bounds, GPoint center, int hour_12
                              GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
         } else {
           GPoint p = polar_point(center, angle, radius - 4);
-          graphics_context_set_fill_color(ctx, GColorDarkGray);
+          graphics_context_set_fill_color(ctx, s_theme.fg_faint);
           graphics_fill_circle(ctx, p, is_cardinal ? 2 : 1);
         }
         break;
@@ -523,7 +633,7 @@ static void draw_hand_spiky(GContext *ctx, GPoint center, int32_t angle, int16_t
   graphics_context_set_fill_color(ctx, color);
   gpath_draw_filled(ctx, p);
 #ifdef PBL_COLOR
-  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_color(ctx, s_theme.bg);
   graphics_context_set_stroke_width(ctx, 1);
   gpath_draw_outline(ctx, p);
 #endif
@@ -536,7 +646,7 @@ static void draw_hand_baton_dot(GContext *ctx, GPoint center, int32_t angle, int
   graphics_context_set_fill_color(ctx, color);
   graphics_fill_circle(ctx, tip, width + 1);
 #ifdef PBL_COLOR
-  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_context_set_fill_color(ctx, s_theme.bg);
   graphics_fill_circle(ctx, tip, 1);
 #endif
 }
@@ -568,25 +678,25 @@ static void draw_hands(GContext *ctx, GRect bounds, GPoint center, struct tm *t)
 
   // hour hand
 #ifdef PBL_COLOR
-  draw_hand(ctx, center, hour_angle, hour_len, 10, 5, GColorWhite);
+  draw_hand(ctx, center, hour_angle, hour_len, 10, 5, s_theme.fg);
 #else
-  draw_hand(ctx, center, hour_angle, hour_len, 10, 3, GColorWhite);
+  draw_hand(ctx, center, hour_angle, hour_len, 10, 3, s_theme.fg);
 #endif
   // minute hand
 #ifdef PBL_COLOR
-  draw_hand(ctx, center, min_angle, min_len, 12, 3, GColorPictonBlue);
+  draw_hand(ctx, center, min_angle, min_len, 12, 3, s_theme.minute);
 #else
-  draw_hand(ctx, center, min_angle, min_len, 12, 1, GColorWhite);
+  draw_hand(ctx, center, min_angle, min_len, 12, 1, s_theme.fg);
 #endif
 
   // center cap
-  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_context_set_fill_color(ctx, s_theme.fg);
   graphics_fill_circle(ctx, center, 4);
 #ifdef PBL_COLOR
   graphics_context_set_fill_color(ctx, GColorDarkCandyAppleRed);
   graphics_fill_circle(ctx, center, 2);
 #else
-  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_context_set_fill_color(ctx, s_theme.bg);
   graphics_fill_circle(ctx, center, 2);
 #endif
 }
@@ -620,6 +730,10 @@ static Event *find_next_event(time_t now) {
 static void format_duration(int minutes, char *out, size_t out_sz) {
   if (minutes < 60) snprintf(out, out_sz, "%dm", minutes);
   else snprintf(out, out_sz, "%dh%02d", minutes / 60, minutes % 60);
+}
+
+static bool next_sun_is_rise(int now_min) {
+  return forward_diff(now_min, s_sunrise) <= forward_diff(now_min, s_sunset);
 }
 
 static void get_widget_text(int type, struct tm *t, char *out, size_t out_sz) {
@@ -670,35 +784,151 @@ static void get_widget_text(int type, struct tm *t, char *out, size_t out_sz) {
     case W_NEXT_SUN: {
       int sr = s_sunrise;
       int ss = s_sunset;
-      int d_sr = forward_diff(now, sr);
-      int d_ss = forward_diff(now, ss);
-      char tb[8];
-      if (d_sr <= d_ss) {
-        format_time_hm(sr, clock_is_24h_style(), tb, sizeof(tb));
-        snprintf(out, out_sz, "SR %s", tb);
-      } else {
-        format_time_hm(ss, clock_is_24h_style(), tb, sizeof(tb));
-        snprintf(out, out_sz, "SS %s", tb);
-      }
+      // The icon shows whether it's sunrise or sunset.
+      format_time_hm(next_sun_is_rise(now) ? sr : ss, clock_is_24h_style(), out, out_sz);
       return;
     }
     default: return;
   }
 }
 
-// Gothic 18 when the text fits on one line in the box, otherwise Gothic 14.
-static GFont fit_font(const char *text, GRect box) {
-  GFont big = fonts_get_system_font(FONT_KEY_GOTHIC_18);
-  GSize sz = graphics_text_layout_get_content_size(text, big, GRect(0, 0, 200, 22),
-                                                   GTextOverflowModeWordWrap, GTextAlignmentLeft);
-  return (sz.w <= box.size.w) ? big : fonts_get_system_font(FONT_KEY_GOTHIC_14);
+// ---- Widget icons ----
+// Small line icons drawn with primitives, ICON_W px wide, vertically centred on cy.
+#define ICON_W 12
+#define ICON_GAP 3
+
+static void icon_calendar(GContext *ctx, int x, int cy, GColor c, bool dot) {
+  GRect r = GRect(x + 1, cy - 5, 10, 10);
+  graphics_context_set_stroke_color(ctx, c);
+  graphics_context_set_fill_color(ctx, c);
+  graphics_draw_rect(ctx, r);
+  graphics_fill_rect(ctx, GRect(r.origin.x, r.origin.y, 10, 3), 0, GCornerNone);
+  graphics_draw_line(ctx, GPoint(x + 3, cy - 7), GPoint(x + 3, cy - 5));
+  graphics_draw_line(ctx, GPoint(x + 8, cy - 7), GPoint(x + 8, cy - 5));
+  if (dot) graphics_fill_rect(ctx, GRect(x + 6, cy + 1, 3, 2), 0, GCornerNone);
 }
 
-static void draw_widget(GContext *ctx, GRect box, const char *text, GFont font, GTextAlignment align) {
-  if (!text || !text[0]) return;
-  graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, text, font, box,
-                     GTextOverflowModeTrailingEllipsis, align, NULL);
+static void icon_battery(GContext *ctx, int x, int cy, GColor c) {
+  GColor level = c;
+#ifdef PBL_COLOR
+  if (s_battery_level <= 20) level = GColorRed;
+#endif
+  graphics_context_set_stroke_color(ctx, c);
+  graphics_draw_rect(ctx, GRect(x, cy - 3, 10, 7));
+  graphics_context_set_fill_color(ctx, c);
+  graphics_fill_rect(ctx, GRect(x + 10, cy - 1, 2, 3), 0, GCornerNone);
+  int fill = (6 * clamp_int(s_battery_level, 0, 100) + 50) / 100;
+  if (fill < 1) fill = 1;
+  graphics_context_set_fill_color(ctx, level);
+  graphics_fill_rect(ctx, GRect(x + 2, cy - 1, fill, 3), 0, GCornerNone);
+}
+
+static void icon_clock(GContext *ctx, int x, int cy, GColor c) {
+  GPoint m = GPoint(x + 6, cy);
+  graphics_context_set_stroke_color(ctx, c);
+  graphics_draw_circle(ctx, m, 5);
+  graphics_draw_line(ctx, m, GPoint(m.x, m.y - 3));
+  graphics_draw_line(ctx, m, GPoint(m.x + 2, m.y));
+}
+
+static void icon_hourglass(GContext *ctx, int x, int cy, GColor c) {
+  graphics_context_set_stroke_color(ctx, c);
+  graphics_draw_line(ctx, GPoint(x + 2, cy - 5), GPoint(x + 10, cy - 5));
+  graphics_draw_line(ctx, GPoint(x + 2, cy + 5), GPoint(x + 10, cy + 5));
+  graphics_draw_line(ctx, GPoint(x + 3, cy - 5), GPoint(x + 9, cy + 5));
+  graphics_draw_line(ctx, GPoint(x + 9, cy - 5), GPoint(x + 3, cy + 5));
+}
+
+// Half sun on the horizon with an arrow: up for sunrise, down for sunset.
+static void icon_sun(GContext *ctx, int x, int cy, GColor c, bool rise) {
+#ifdef PBL_COLOR
+  GColor sun = GColorChromeYellow;
+#else
+  GColor sun = c;
+#endif
+  GPoint m = GPoint(x + 6, cy + 3);
+  graphics_context_set_fill_color(ctx, sun);
+  graphics_fill_radial(ctx, GRect(m.x - 4, m.y - 4, 9, 9), GOvalScaleModeFitCircle, 4,
+                       -TRIG_MAX_ANGLE / 4, TRIG_MAX_ANGLE / 4);
+  graphics_context_set_stroke_color(ctx, c);
+  graphics_draw_line(ctx, GPoint(x, m.y + 1), GPoint(x + 12, m.y + 1));
+  // Solid triangle above the sun, 3 rows: point up for sunrise, down for sunset.
+  for (int i = 0; i < 3; i++) {
+    int y = rise ? cy - 6 + i : cy - 4 - i;
+    graphics_draw_line(ctx, GPoint(m.x - i, y), GPoint(m.x + i, y));
+  }
+}
+
+static bool widget_has_icon(int type) {
+  return type != W_EMPTY;
+}
+
+static void draw_widget_icon(GContext *ctx, int type, int x, int cy, GColor c) {
+  switch (type) {
+    case W_BATTERY: icon_battery(ctx, x, cy, c); break;
+    case W_DATE: case W_DAY: case W_DAY_DATE: icon_calendar(ctx, x, cy, c, false); break;
+    case W_DIGITAL_12: case W_DIGITAL_24: icon_clock(ctx, x, cy, c); break;
+    case W_NEXT_EVENT: icon_calendar(ctx, x, cy, c, true); break;
+    case W_TIME_TO_NEXT: icon_hourglass(ctx, x, cy, c); break;
+    case W_NEXT_SUN: {
+      time_t now = time(NULL);
+      struct tm *lt = localtime(&now);
+      icon_sun(ctx, x, cy, c, next_sun_is_rise(lt ? minutes_now(lt) : 0));
+      break;
+    }
+    default: break;
+  }
+}
+
+static GSize text_size(const char *text, GFont font) {
+  return graphics_text_layout_get_content_size(text, font, GRect(0, 0, 200, 22),
+                                               GTextOverflowModeWordWrap, GTextAlignmentLeft);
+}
+
+// Gothic 18 when the text fits on one line in `width`, otherwise Gothic 14.
+static GFont fit_font(const char *text, int width) {
+  GFont big = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  return (text_size(text, big).w <= width) ? big : fonts_get_system_font(FONT_KEY_GOTHIC_14);
+}
+
+static void draw_text_shadowed(GContext *ctx, const char *text, GFont font, GRect box, GTextAlignment align) {
+  if (!s_theme.light) { // shadow for legibility over the timeline
+    graphics_context_set_text_color(ctx, GColorBlack);
+    GRect shadow = box;
+    shadow.origin.y += 1;
+    graphics_draw_text(ctx, text, font, shadow, GTextOverflowModeTrailingEllipsis, align, NULL);
+  }
+  graphics_context_set_text_color(ctx, s_theme.fg);
+  graphics_draw_text(ctx, text, font, box, GTextOverflowModeTrailingEllipsis, align, NULL);
+}
+
+// Draws icon + text in box. Centred widgets centre the pair; side widgets put the
+// icon on the outer side (left widget: left of the text, right widget: right of it).
+static void draw_widget(GContext *ctx, GRect box, int type, const char *text, GTextAlignment align) {
+  bool icon = widget_has_icon(type);
+  int icon_space = icon ? ICON_W + ICON_GAP : 0;
+  GFont font = fit_font(text, box.size.w - icon_space);
+  bool big = font == fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  int text_w = text_size(text, font).w;
+  if (text_w > box.size.w - icon_space) text_w = box.size.w - icon_space;
+  int icon_cy = box.origin.y + (big ? 12 : 10); // middle of the digits
+  int icon_x;
+  GRect tbox = box;
+  if (align == GTextAlignmentCenter) {
+    int left = box.origin.x + (box.size.w - icon_space - text_w) / 2;
+    icon_x = left;
+    tbox = GRect(left + icon_space, box.origin.y, text_w + 2, box.size.h);
+    align = GTextAlignmentLeft;
+  } else if (align == GTextAlignmentLeft) {
+    icon_x = box.origin.x;
+    tbox.origin.x += icon_space;
+    tbox.size.w -= icon_space;
+  } else {
+    icon_x = box.origin.x + box.size.w - ICON_W;
+    tbox.size.w -= icon_space;
+  }
+  if (icon) draw_widget_icon(ctx, type, icon_x, icon_cy, s_theme.fg_dim);
+  draw_text_shadowed(ctx, text, font, tbox, align);
 }
 
 static void draw_widgets(GContext *ctx, GRect bounds, struct tm *t) {
@@ -708,28 +938,22 @@ static void draw_widgets(GContext *ctx, GRect bounds, struct tm *t) {
   int cx = w / 2;
   int cy = h / 2;
 
-  // Compute safe inward positions (round-safe). Keep away from ring edges.
-  int ring_space = ring_footprint() + 8;
-  // Top/bottom widgets sit just inside the timeline, measured from the centre
-  // (emery is taller than wide, so the screen edge is the wrong reference).
+  // Widgets sit well inside the timeline and markers, so they read as part of
+  // the dial rather than the edge. Measured from the centre (emery is taller
+  // than wide, so the screen edge is the wrong reference).
   int inner_r = (w < h ? w : h) / 2 - ring_footprint();
-  int top_y = cy - inner_r + 8;          // clear of the 12 o'clock marker
-  int bottom_y = cy + inner_r - 8 - 24;  // clear of the 6 o'clock marker
+  int top_y = cy - inner_r + 16;         // clear of the 12 o'clock marker
+  int bottom_y = cy + inner_r - 16 - 22; // clear of the 6 o'clock marker
   int mid_y = cy - 44;
   if (mid_y < top_y + 20) mid_y = top_y + 20; // below the top widget
-  int side_y = cy - 10;
-  int side_inset = PBL_IF_ROUND_ELSE(ring_space + 2, ring_space - 4);
+  int side_y = cy - 11;
+  int outer_edge = cx - inner_r + PBL_IF_ROUND_ELSE(16, 12);
+  int hub_clear = 8; // keep text out from under the centre cap
 
   GRect boxes[5];
   GTextAlignment aligns[5];
-  boxes[0] = GRect(cx - 40, top_y, 80, 22);        aligns[0] = GTextAlignmentCenter; // top
-  boxes[1] = GRect(cx - 40, mid_y, 80, 22);        aligns[1] = GTextAlignmentCenter; // mid
-  // Side boxes run from the dial edge to just outside the centre cap, so text is
-  // never hidden under the hub. On the narrow rectangular dial (emery) this space
-  // is tight, so let the boxes reach slightly further out and shrink the font
-  // when the text does not fit (see fit_font below).
-  int hub_clear = 8;
-  int outer_edge = side_inset - PBL_IF_ROUND_ELSE(0, 6);
+  boxes[0] = GRect(cx - 50, top_y, 100, 22);       aligns[0] = GTextAlignmentCenter; // top
+  boxes[1] = GRect(cx - 50, mid_y, 100, 22);       aligns[1] = GTextAlignmentCenter; // mid
   boxes[2] = GRect(outer_edge, side_y, cx - hub_clear - outer_edge, 22); aligns[2] = GTextAlignmentLeft;   // left
   boxes[3] = GRect(cx + hub_clear, side_y, w - outer_edge - (cx + hub_clear), 22); aligns[3] = GTextAlignmentRight; // right
   boxes[4] = GRect(cx - 50, bottom_y, 100, 22);    aligns[4] = GTextAlignmentCenter; // bottom
@@ -739,16 +963,7 @@ static void draw_widgets(GContext *ctx, GRect bounds, struct tm *t) {
     if (type == W_EMPTY) continue;
     char buf[24];
     get_widget_text(type, t, buf, sizeof(buf));
-    if (buf[0]) {
-      GFont font = fit_font(buf, boxes[i]);
-      // shadow for legibility over rings
-      graphics_context_set_text_color(ctx, GColorBlack);
-      GRect shadow = boxes[i];
-      shadow.origin.y += 1;
-      graphics_draw_text(ctx, buf, font, shadow,
-                         GTextOverflowModeTrailingEllipsis, aligns[i], NULL);
-      draw_widget(ctx, boxes[i], buf, font, aligns[i]);
-    }
+    if (buf[0]) draw_widget(ctx, boxes[i], type, buf, aligns[i]);
   }
 
   // small bluetooth indicator (subtle, no widget slot) - top center dot only when disconnected
@@ -763,11 +978,6 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   GPoint center = grect_center_point(&bounds);
 
-  graphics_context_set_fill_color(ctx, GColorBlack);
-  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
-  graphics_context_set_antialiased(ctx, true);
-  graphics_context_set_stroke_width(ctx, 1);
-
   time_t temp = time(NULL);
   // Copy: localtime() returns a shared struct.
   struct tm *lt = localtime(&temp);
@@ -775,6 +985,12 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   struct tm now_tm = *lt;
   struct tm *t = &now_tm;
   int now_min = minutes_now(t);
+  theme_update(now_min);
+
+  graphics_context_set_fill_color(ctx, s_theme.bg);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+  graphics_context_set_antialiased(ctx, true);
+  graphics_context_set_stroke_width(ctx, 1);
 
   draw_sun_strip(ctx, bounds, center, now_min);
   draw_event_strip(ctx, bounds, center, now_min);
@@ -827,6 +1043,10 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   if (t_thick) { s_settings.ring_thickness = tuple_int(t_thick); config_changed = true; }
   Tuple *t_timeline = dict_find(iter, MESSAGE_KEY_CFG_TIMELINE_HOURS);
   if (t_timeline) { s_settings.timeline_hours = tuple_int(t_timeline); config_changed = true; }
+  Tuple *t_rain_style = dict_find(iter, MESSAGE_KEY_CFG_RAIN_STYLE);
+  if (t_rain_style) { s_settings.rain_style = tuple_int(t_rain_style); config_changed = true; }
+  Tuple *t_theme = dict_find(iter, MESSAGE_KEY_CFG_THEME);
+  if (t_theme) { s_settings.theme = tuple_int(t_theme); config_changed = true; }
 
   Tuple *t_top = dict_find(iter, MESSAGE_KEY_CFG_SLOT_TOP);
   if (t_top) { s_settings.slot[0] = tuple_int(t_top); config_changed = true; }
@@ -870,6 +1090,8 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   if (config_changed) {
     s_settings.ring_thickness = clamp_int(s_settings.ring_thickness, 6, 18);
     if (s_settings.timeline_hours != 24) s_settings.timeline_hours = 12;
+    s_settings.rain_style = clamp_int(s_settings.rain_style, RAIN_FILL, RAIN_STRIPES);
+    s_settings.theme = clamp_int(s_settings.theme, THEME_AUTO, THEME_NIGHT);
     settings_save();
   }
 

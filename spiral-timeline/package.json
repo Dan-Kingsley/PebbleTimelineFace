@@ -34,6 +34,8 @@
       "CFG_MARKER_STYLE",
       "CFG_RING_THICKNESS",
       "CFG_TIMELINE_HOURS",
+      "CFG_RAIN_STYLE",
+      "CFG_THEME",
       "CFG_SLOT_TOP",
       "CFG_SLOT_MID",
       "CFG_SLOT_LEFT",
