@@ -100,6 +100,9 @@ function locationSuccess(pos) {
         'TEMPERATURE': temp,
         'CONDITIONS': cond
       };
+      try {
+        localStorage.setItem('lastWeather', JSON.stringify({ sunrise: sunrise, sunset: sunset, rain: rainSlots }));
+      } catch (e) {}
       console.log('Sun ' + sunrise + '-' + sunset + ' rain=' + rainSlots);
       sendMessage(dictionary, 'Weather');
     } catch (ex) {
@@ -140,13 +143,38 @@ function encodeConfigToQuery(cfg) {
   return parts.join('&');
 }
 
+var PREVIEW_SRC = require('./preview');
+
+// Screen shape and the latest weather/calendar data, for the settings preview.
+function previewData() {
+  var platform = 'gabbro';
+  try {
+    var info = Pebble.getActiveWatchInfo && Pebble.getActiveWatchInfo();
+    if (info && info.platform) platform = info.platform;
+  } catch (e) {}
+  var screens = {
+    emery: { w: 200, h: 228, round: false }, gabbro: { w: 260, h: 260, round: true },
+    chalk: { w: 180, h: 180, round: true }
+  };
+  var d = screens[platform] || { w: 144, h: 168, round: false };
+  var weather = {};
+  try { weather = JSON.parse(localStorage.getItem('lastWeather')) || {}; } catch (e) {}
+  d.sunrise = typeof weather.sunrise === 'number' ? weather.sunrise : -1;
+  d.sunset = typeof weather.sunset === 'number' ? weather.sunset : -1;
+  d.rain = weather.rain || '';
+  d.events = calendarEvents.concat(recentlyEnded).slice(0, 16);
+  return d;
+}
+
 function buildConfigUrl() {
   var cfg = getStoredConfig();
   var html = '<!DOCTYPE html><html><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     '<title>Spiral Timeline</title>' +
-    '<style>body{font-family:sans-serif;background:#111;color:#eee;padding:12px;}label{display:block;margin-top:10px;font-size:14px;}select,input{width:100%;padding:8px;margin-top:4px;border-radius:6px;border:1px solid #444;background:#222;color:#eee;}button{margin-top:16px;width:100%;padding:12px;background:#2a8;color:#fff;border:0;border-radius:8px;font-size:16px;}h2{margin:0 0 8px;} .small{font-size:12px;color:#aaa;}</style>' +
+    '<style>body{font-family:sans-serif;background:#111;color:#eee;padding:12px;}label{display:block;margin-top:10px;font-size:14px;}select,input{width:100%;padding:8px;margin-top:4px;border-radius:6px;border:1px solid #444;background:#222;color:#eee;}button{margin-top:16px;width:100%;padding:12px;background:#2a8;color:#fff;border:0;border-radius:8px;font-size:16px;}h2{margin:0 0 8px;} .small{font-size:12px;color:#aaa;}' +
+    '#pvwrap{text-align:center;position:sticky;top:0;background:#111;padding:6px 0 10px;z-index:1;}#pv{width:min(65vw,260px);border-radius:12px;}#pv.round{border-radius:50%;}</style>' +
     '</head><body><h2>Spiral Timeline</h2>' +
+    '<div id="pvwrap"><canvas id="pv"></canvas></div>' +
     '<label>Hand style<select id="hand"><option value="0">Thin</option><option value="1">Thick</option><option value="2">Rounded</option><option value="3">Arrow</option><option value="4">Spiky</option><option value="5">Baton + dot</option></select></label>' +
     '<label>Marker style<select id="marker"><option value="0">Dots</option><option value="1">Batons</option><option value="2">Numerals 3/6/9/12</option><option value="3">Full numerals</option><option value="4">Minimal</option><option value="5">Focus (current hour only)</option></select></label>' +
     '<label>Timeline<select id="timeline"><option value="12">Next 12 hours (rings)</option><option value="24">Next 24 hours (spiral)</option></select></label>' +
@@ -168,6 +196,13 @@ function buildConfigUrl() {
     'function setv(id,v){var e=document.getElementById(id); if(e) e.value=String(v);}'+
     'setv("hand",cfg.hand);setv("marker",cfg.marker);setv("thickness",cfg.thickness);setv("timeline",cfg.timeline||"12");setv("rain",cfg.rain||"0");setv("theme",cfg.theme||"0");' +
     'setv("slotTop",cfg.slotTop);setv("slotMid",cfg.slotMid);setv("slotLeft",cfg.slotLeft);setv("slotRight",cfg.slotRight);setv("slotBottom",cfg.slotBottom);' +
+    PREVIEW_SRC.replace(/<\/script/gi, '<\\/script') +
+    'var PVDATA=' + JSON.stringify(previewData()).replace(/</g, '\\u003c') + ';' +
+    'var IDS=["hand","marker","timeline","rain","theme","thickness","slotTop","slotMid","slotLeft","slotRight","slotBottom"];' +
+    'function readCfg(){var o={};IDS.forEach(function(id){o[id]=document.getElementById(id).value;});return o;}' +
+    'function render(){var c=document.getElementById("pv");if(PVDATA.round)c.className="round";try{PV.draw(c,readCfg(),PVDATA);}catch(e){}}' +
+    'IDS.forEach(function(id){var e=document.getElementById(id);e.addEventListener("change",render);e.addEventListener("input",render);});' +
+    'render();setInterval(render,30000);' +
     'document.getElementById("save").onclick=function(){' +
     'var out={hand:hand.value,marker:marker.value,thickness:thickness.value,timeline:timeline.value,rain:rain.value,theme:theme.value,slotTop:slotTop.value,slotMid:slotMid.value,slotLeft:slotLeft.value,slotRight:slotRight.value,slotBottom:slotBottom.value};' +
     'location.href="pebblejs://close#"+encodeURIComponent(JSON.stringify(out));' +

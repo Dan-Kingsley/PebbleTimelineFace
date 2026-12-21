@@ -263,8 +263,10 @@ static void settings_save(void) {
 //   sun strip (outer): day (yellow) / night (grey), blue where rain is forecast
 //   event strip (inner): calendar events, on a thin track
 // Two layouts (the "Timeline" setting):
-//   12h: two concentric rings, once round the dial.
-//   24h: the strips form one spiral arm that winds inward over two laps.
+//   12h: two concentric rings, once round the dial (sun outside, events inside).
+//   24h: two spirals, one after the other, winding outward. The event spiral
+//        starts on the inside under the hour hand and does two laps; the sun
+//        spiral carries on from where it ends for two more laps, outermost.
 // Both taper from full width at now to a sliver at the far end, so the thick
 // start sits beside the thin end, right where the hour hand points.
 #define RING_STEP 10       // minutes per drawn segment
@@ -276,20 +278,19 @@ static void settings_save(void) {
 static bool is_spiral(void) { return s_settings.timeline_hours == 24; }
 static int timeline_min(void) { return is_spiral() ? 1440 : 720; }
 
-// Strip widths. Rings get the full setting each; the spiral arm is the setting
-// wide in total, so its laps fit in about the same space.
-static int event_w(void) {
-  return is_spiral() ? s_settings.ring_thickness * 2 / 5 : s_settings.ring_thickness;
+// Strip widths. Rings get the full setting each. The spiral has four laps, so
+// each strip is half the setting to fit in about the same space.
+static int spiral_w(void) {
+  int w = s_settings.ring_thickness / 2;
+  return w < 3 ? 3 : w;
 }
-static int strip_gap(void) { return is_spiral() ? 1 : RING_GAP; }
-static int sun_w(void) {
-  return is_spiral() ? s_settings.ring_thickness - event_w() - strip_gap() : s_settings.ring_thickness;
-}
-static int arm_w(void) { return sun_w() + strip_gap() + event_w(); }
-static int lap_pitch(void) { return arm_w() + LAP_GAP; }
+static int event_w(void) { return is_spiral() ? spiral_w() : s_settings.ring_thickness; }
+static int sun_w(void) { return is_spiral() ? spiral_w() : s_settings.ring_thickness; }
+static int lap_pitch(void) { return spiral_w() + LAP_GAP; }
 // Radial space the timeline takes from the screen edge inward.
 static int ring_footprint(void) {
-  return RING_MARGIN + arm_w() + (is_spiral() ? 2 * lap_pitch() : 0);
+  if (is_spiral()) return RING_MARGIN + 4 * lap_pitch() + spiral_w();
+  return RING_MARGIN + sun_w() + RING_GAP + event_w();
 }
 
 static int32_t minute_to_angle(int minute_in_day) {
@@ -364,12 +365,17 @@ static void draw_arc(GContext *ctx, GPoint center, int r_mid, int width,
   draw_arc_out(ctx, center, r_mid + width / 2, width, start_min, end_min, color);
 }
 
-// Centre radius of a strip `ahead` minutes from now. The spiral moves in by
-// one lap pitch every 12h.
+// Centre radius of a strip `ahead` minutes from now.
 static int strip_mid(GRect bounds, bool event_strip, int ahead) {
-  int r = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - RING_MARGIN;
-  if (is_spiral()) r -= (lap_pitch() * ahead + 360) / 720;
-  return event_strip ? r - sun_w() - strip_gap() - event_w() / 2 : r - sun_w() / 2;
+  int edge = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - RING_MARGIN;
+  if (!is_spiral()) {
+    return event_strip ? edge - sun_w() - RING_GAP - event_w() / 2 : edge - sun_w() / 2;
+  }
+  // Spiral: moves out one lap pitch every 12h. The event spiral's first lap is
+  // innermost; the sun spiral starts two laps out, where the event spiral ends.
+  int inner = edge - 4 * lap_pitch() - spiral_w();
+  int r = inner + (event_strip ? 0 : 2 * lap_pitch()) + (lap_pitch() * ahead + 360) / 720;
+  return r + spiral_w() / 2;
 }
 
 // Draws [from, to) minutes ahead of now on one strip, split into RING_STEP

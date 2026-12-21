@@ -14,16 +14,20 @@ dial, starting under the hour hand and running clockwise. It has two strips:
 
 - **Next 12 hours (rings), the default:** the strips are two concentric rings,
   once round the dial.
-- **Next 24 hours (spiral):** the strips form one spiral arm that winds inward
-  over two laps.
+- **Next 24 hours (spiral):** two spirals winding outward, one after the other.
+  The event spiral starts on the inside under the hour hand and does two laps;
+  the sun spiral carries on from where it ends for two more laps, outermost.
 
 Either way the strips are full width at now and taper to a sliver at the far
 end, so the thick start sits right where the hour hand points. "Ring width" sets
-how thick they are (default 10px: each ring is 10px; the spiral arm is 10px in
-total).
+how thick they are (default 10px: each ring is 10px; in the spiral each strip is
+half that, as it has four laps to fit).
 
 "Face" picks the look: **Automatic** (light between sunrise and sunset, dark
 otherwise, the default), **Always light** or **Always dark**.
+
+The settings page shows a live preview of the face at the top, drawn with your
+latest weather and calendar, that updates as you change options.
 
 The five widget slots (top, middle, left, right, bottom) each show a small icon
 beside the text: battery, calendar, clock, next event, time to next event, or
