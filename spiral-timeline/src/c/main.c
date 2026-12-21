@@ -196,16 +196,16 @@ static void parse_events_string(const char *str) {
 // ---------------- Settings ----------------
 static void settings_set_defaults(void) {
   s_settings.hand_style = HAND_THICK;
-  s_settings.marker_style = MARK_BATONS;
+  s_settings.marker_style = MARK_FOCUS;
   s_settings.ring_thickness = 10;
   s_settings.timeline_hours = 12;
   s_settings.rain_style = RAIN_FILL;
   s_settings.theme = THEME_AUTO;
-  s_settings.slot[0] = W_DATE;      // top
-  s_settings.slot[1] = W_EMPTY;     // mid
-  s_settings.slot[2] = W_BATTERY;   // left
-  s_settings.slot[3] = W_NEXT_SUN;  // right
-  s_settings.slot[4] = W_DAY_DATE;  // bottom
+  s_settings.slot[0] = W_DAY_DATE;      // top
+  s_settings.slot[1] = W_EMPTY;         // mid
+  s_settings.slot[2] = W_BATTERY;       // left
+  s_settings.slot[3] = W_TIME_TO_NEXT;  // right
+  s_settings.slot[4] = W_DIGITAL_12;    // bottom
 }
 
 static void settings_load(void) {

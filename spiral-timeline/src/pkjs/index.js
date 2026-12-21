@@ -128,8 +128,8 @@ function getStoredConfig() {
   var raw = localStorage.getItem('spiralConfig');
   if (!raw) {
     return {
-      hand: '1', marker: '1', thickness: 10, timeline: '12', rain: '0', theme: '0',
-      slotTop: '2', slotMid: '0', slotLeft: '1', slotRight: '9', slotBottom: '4'
+      hand: '1', marker: '5', thickness: 10, timeline: '12', rain: '0', theme: '0',
+      slotTop: '4', slotMid: '0', slotLeft: '1', slotRight: '8', slotBottom: '5'
     };
   }
   try { return JSON.parse(raw); } catch(e) { return {}; }
