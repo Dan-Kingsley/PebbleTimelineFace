@@ -1,14 +1,21 @@
 # Spiral Timeline
 
-An analog Pebble watchface with a 24-hour timeline around the dial. The outer
-ring shows the hours around now: yellow segments are daylight, grey segments
-are night, and stripes mark rain in the forecast. Segments fade in as the hour
-hand gets close and fade out after it passes. Weather, sunrise and sunset come
-from PebbleKit JS.
+An analog Pebble watchface with the whole day drawn as a spiral around the
+dial. The arm starts at the outer edge at midnight (12 o'clock) and winds inward
+over two 12-hour laps, so every hour of the day has its own place. The arm has
+two strips:
 
-The inner ring shows events from your phone's calendars. Pebble apps can't read
-the calendar directly, so the face uses the Pebble mobile app's built-in
-`calendar/event` [plugin source](https://developer.repebble.com/guides/plugins/preview/):
+- **Outer strip:** yellow for daylight, grey for night, blue where rain is
+  forecast. Weather, sunrise and sunset come from PebbleKit JS.
+- **Inner strip:** events from your phone's calendars.
+
+The whole day is drawn dimly; the hours around now are drawn brighter, fading
+in as the hand approaches and out after it passes ("Fade length" in settings).
+"Spiral width" sets how thick the arm is (default 10px, which uses 34px of the
+screen's radius).
+
+Pebble apps can't read the calendar directly, so the face uses the Pebble mobile
+app's built-in `calendar/event` [plugin source](https://developer.repebble.com/guides/plugins/preview/):
 
 - Needs Pebble app 2.0 or later and the **Calendar** permission (asked on install).
 - Which calendars are included is set in the Pebble app's calendar settings.
@@ -23,7 +30,8 @@ the calendar directly, so the face uses the Pebble mobile app's built-in
 | Day (10:10) | ![Spiral Timeline on Emery, daytime](spiral-timeline/screenshots/screenshot_emery.png) | ![Spiral Timeline on Gabbro, daytime](spiral-timeline/screenshots/screenshot_gabbro.png) |
 | Night (22:10) | ![Spiral Timeline on Emery, night](spiral-timeline/screenshots/screenshot_emery_night.png) | ![Spiral Timeline on Gabbro, night](spiral-timeline/screenshots/screenshot_gabbro_night.png) |
 
-Captured in the SDK 4.44 QEMU emulator with live weather data.
+Captured in the SDK 4.44 QEMU emulator with live weather data and a sample
+calendar (standup, design review, lunch, gym, dinner).
 
 ## Build
 

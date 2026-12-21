@@ -149,7 +149,7 @@ function buildConfigUrl() {
     '</head><body><h2>Spiral Timeline</h2>' +
     '<label>Hand style<select id="hand"><option value="0">Thin</option><option value="1">Thick</option><option value="2">Rounded</option><option value="3">Arrow</option><option value="4">Spiky</option><option value="5">Baton + dot</option></select></label>' +
     '<label>Marker style<select id="marker"><option value="0">Dots</option><option value="1">Batons</option><option value="2">Numerals 3/6/9/12</option><option value="3">Full numerals</option><option value="4">Minimal</option><option value="5">Focus (current hour only)</option></select></label>' +
-    '<label>Ring thickness<input id="thickness" type="number" min="4" max="18" value="10"></label>' +
+    '<label>Spiral width (px)<input id="thickness" type="number" min="6" max="18" value="10"></label>' +
     '<label>Fade length (minutes)<input id="fade" type="number" min="15" max="180" step="15" value="60"></label>' +
     '<label>Top widget<select id="slotTop"></select></label>' +
     '<label>Middle (above center)<select id="slotMid"></select></label>' +
