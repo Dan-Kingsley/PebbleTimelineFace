@@ -189,7 +189,7 @@ function buildConfigUrl() {
     '<p class="small">Events come from your phone\'s calendars (Pebble app 2.0 or later). Choose which calendars in the Pebble app.</p>' +
     '<button id="save">Save</button>' +
     '<script>' +
-    'var opts=[["0","Empty"],["1","Battery %"],["2","Date"],["3","Day of week"],["4","Day + date"],["5","Digital 12h"],["6","Digital 24h"],["7","Next event"],["8","Time to next event"],["9","Next sunrise/sunset"]];' +
+    'var opts=[["0","Empty"],["1","Battery %"],["2","Date"],["3","Day of week"],["4","Day + date"],["5","Digital 12h"],["6","Digital 24h"],["7","Next event"],["8","Time to next event"],["9","Next sunrise/sunset"],["10","Steps today"]];' +
     'function fill(id){var s=document.getElementById(id);opts.forEach(function(o){var op=document.createElement("option");op.value=o[0];op.textContent=o[1];s.appendChild(op);});}' +
     '["slotTop","slotMid","slotLeft","slotRight","slotBottom"].forEach(fill);' +
     'var cfg=' + JSON.stringify(cfg) + ';' +

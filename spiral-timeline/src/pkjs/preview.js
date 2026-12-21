@@ -61,8 +61,8 @@ var PV = (function () {
 
     var light = themeMode === 1 || (themeMode === 0 && isDay(nowMin));
     var T = light
-      ? { bg: '#FFFFFF', fg: '#000000', dim: '#555555', faint: '#AAAAAA', track: '#AAAAAA', night: '#555555', minute: '#0055AA' }
-      : { bg: '#000000', fg: '#FFFFFF', dim: '#AAAAAA', faint: '#555555', track: '#555555', night: '#AAAAAA', minute: '#55AAFF' };
+      ? { bg: '#FFFFFF', fg: '#000000', dim: '#555555', faint: '#AAAAAA', track: '#AAAAAA', day: '#FFAA00', night: '#555555', minute: '#0055AA' }
+      : { bg: '#000000', fg: '#FFFFFF', dim: '#AAAAAA', faint: '#555555', track: '#555555', day: '#FFFF00', night: '#555555', minute: '#55AAFF' };
 
     var span = spiral ? 1440 : 720;
     var spiralW = Math.max(3, Math.floor(thick / 2));
@@ -111,7 +111,7 @@ var PV = (function () {
     for (d = span - RING_STEP; d >= 0; d -= RING_STEP) {
       mid = nowMin + d + RING_STEP / 2;
       var day = isDay(mid);
-      var c = day ? C.chrome : T.night;
+      var c = day ? T.day : T.night;
       if (rainStyle === 0 && isRainy(mid)) c = day ? C.rainDay : C.rainNight;
       spanDraw(false, d, d + RING_STEP, sunW, c);
     }
@@ -176,15 +176,13 @@ var PV = (function () {
     if (mr < 40) mr = Math.floor(minWH / 2) - 30;
     var hour12 = now.getHours() % 12;
     for (var i = 0; i < 12; i++) {
-      if (i === 3 && slots[3] !== 0) continue;
-      if (i === 9 && slots[2] !== 0) continue;
       var a = i * Math.PI / 6, card = i % 3 === 0, num = String(i === 0 ? 12 : i);
       if (marker === 0) dot(polar(a, mr - 4), card ? 3 : 2, card ? T.fg : T.dim);
       else if (marker === 1) line(polar(a, mr - (card ? 8 : 4)), polar(a, mr), card ? 3 : 1, T.fg);
       else if (marker === 2) { if (card) { var p = polar(a, mr - 10); text(num, p[0], p[1], 15, T.fg, 'center', true); } else dot(polar(a, mr - 4), 1, T.dim); }
       else if (marker === 3) { var q = polar(a, mr - 10); text(num, q[0], q[1], card ? 15 : 12, T.fg, 'center', card); }
       else if (marker === 4) { if (card) line(polar(a, mr - 8), polar(a, mr), 2, T.dim); }
-      else if (marker === 5) { if (i === hour12) { var f = polar(a, mr - 12); text(num, f[0], f[1], 20, T.fg, 'center', true); } else dot(polar(a, mr - 4), card ? 2 : 1, T.faint); }
+      else if (marker === 5) { var f = polar(a, mr - 10); if (i === hour12) text(num, f[0], f[1], 20, T.fg, 'center', true); else dot(f, card ? 2 : 1, T.faint); }
     }
 
     // Widgets.
@@ -213,6 +211,7 @@ var PV = (function () {
           if (!ev) return '--';
           if (ev.s <= nowMs) return dur(Math.ceil((ev.e - nowMs) / 60000)) + ' left';
           return 'in ' + dur(Math.ceil((ev.s - nowMs) / 60000));
+        case 10: return String(D.steps != null ? D.steps : 6543);
         case 9: var t = nextSunIsRise() ? sunrise : sunset; return pad(Math.floor(t / 60)) + ':' + pad(t % 60);
       }
       return '';
@@ -232,6 +231,9 @@ var PV = (function () {
         g.beginPath(); g.moveTo(x + 6, y - 3); g.lineTo(x + 6, y); g.lineTo(x + 8, y); g.stroke();
       } else if (type === 8) {
         g.beginPath(); g.moveTo(x + 2, y - 5); g.lineTo(x + 10, y - 5); g.lineTo(x + 3, y + 5); g.lineTo(x + 10, y + 5); g.lineTo(x + 2, y - 5); g.stroke();
+      } else if (type === 10) {
+        g.fillRect(x + 1, y - 3, 4, 5); g.fillRect(x + 2, y + 3, 3, 2);
+        g.fillRect(x + 7, y - 6, 4, 5); g.fillRect(x + 7, y, 3, 2);
       } else if (type === 9) {
         g.fillStyle = C.chrome; g.beginPath(); g.arc(x + 6, y + 4, 4, Math.PI, 0); g.fill();
         g.beginPath(); g.moveTo(x, y + 4.5); g.lineTo(x + 12, y + 4.5); g.stroke();
@@ -243,9 +245,12 @@ var PV = (function () {
       g.restore();
     }
     var innerR = Math.floor(minWH / 2) - footprint;
-    var topY = cy - innerR + 16, bottomY = cy + innerR - 16 - 22;
+    // With numerals, widgets move further in so they never cover one (see draw_widgets).
+    var nums = marker === 2 || marker === 3 || marker === 5;
+    var clearV = nums ? 30 : 16, clearH = nums ? 24 : (round ? 16 : 12);
+    var topY = cy - innerR + clearV - (nums ? 4 : 0), bottomY = cy + innerR - clearV - 22;
     var midY = Math.max(cy - 44, topY + 20), sideY = cy - 11;
-    var outerEdge = cx - innerR + (round ? 16 : 12), hub = 8;
+    var outerEdge = cx - innerR + clearH, hub = 8;
     var boxes = [
       [cx - 50, topY, 100, 'c'], [cx - 50, midY, 100, 'c'],
       [outerEdge, sideY, cx - hub - outerEdge, 'l'], [cx + hub, sideY, W - outerEdge - (cx + hub), 'r'],

@@ -12,7 +12,7 @@ typedef enum {
 } MarkerStyle;
 typedef enum {
   W_EMPTY=0, W_BATTERY=1, W_DATE=2, W_DAY=3, W_DAY_DATE=4, W_DIGITAL_12=5, W_DIGITAL_24=6,
-  W_NEXT_EVENT=7, W_TIME_TO_NEXT=8, W_NEXT_SUN=9
+  W_NEXT_EVENT=7, W_TIME_TO_NEXT=8, W_NEXT_SUN=9, W_STEPS=10
 } WidgetType;
 typedef enum { RAIN_FILL = 0, RAIN_BORDER = 1, RAIN_LINE = 2, RAIN_STRIPES = 3 } RainStyle;
 typedef enum { THEME_AUTO = 0, THEME_DAY = 1, THEME_NIGHT = 2 } ThemeMode;
@@ -55,7 +55,7 @@ typedef struct {
   bool light;
   GColor bg, fg, fg_dim, fg_faint; // text/markers, strongest to faintest
   GColor track;                    // empty event track
-  GColor night;                    // night on the sun strip
+  GColor day, night;               // day / night on the sun strip
   GColor minute;                   // minute hand
 } Theme;
 static Theme s_theme;
@@ -321,17 +321,17 @@ static void theme_update(int now_min) {
   if (s_theme.light) {
     s_theme = (Theme){ .light = true, .bg = GColorWhite, .fg = GColorBlack,
       .fg_dim = GColorDarkGray, .fg_faint = GColorLightGray, .track = GColorLightGray,
-      .night = GColorDarkGray, .minute = GColorCobaltBlue };
+      .day = GColorChromeYellow, .night = GColorDarkGray, .minute = GColorCobaltBlue };
   } else {
     s_theme = (Theme){ .light = false, .bg = GColorBlack, .fg = GColorWhite,
       .fg_dim = GColorLightGray, .fg_faint = GColorDarkGray, .track = GColorDarkGray,
-      .night = GColorLightGray, .minute = GColorPictonBlue };
+      .day = GColorYellow, .night = GColorDarkGray, .minute = GColorPictonBlue };
   }
 #else
   bool l = s_theme.light;
   s_theme = (Theme){ .light = l, .bg = l ? GColorWhite : GColorBlack, .fg = l ? GColorBlack : GColorWhite,
     .fg_dim = l ? GColorBlack : GColorWhite, .fg_faint = GColorDarkGray, .track = GColorDarkGray,
-    .night = GColorDarkGray, .minute = l ? GColorBlack : GColorWhite };
+    .day = l ? GColorBlack : GColorWhite, .night = GColorDarkGray, .minute = l ? GColorBlack : GColorWhite };
 #endif
 }
 
@@ -442,11 +442,7 @@ static void draw_sun_strip(GContext *ctx, GRect bounds, GPoint center, int now_m
   for (int d = timeline_min() - RING_STEP; d >= 0; d -= RING_STEP) { // far to near, see draw_strip_span
     int mid = now_min + d + RING_STEP / 2;
     bool day = is_daytime(mid);
-#ifdef PBL_COLOR
-    GColor c = day ? GColorChromeYellow : s_theme.night;
-#else
-    GColor c = day ? s_theme.fg : GColorDarkGray;
-#endif
+    GColor c = day ? s_theme.day : s_theme.night;
     if (fill && is_rainy_at(mid)) c = day ? RAIN_DAY : RAIN_NIGHT;
     draw_strip_span(ctx, bounds, center, false, now_min, d, d + RING_STEP, sun_w(), c);
   }
@@ -796,6 +792,19 @@ static void get_widget_text(int type, struct tm *t, char *out, size_t out_sz) {
       }
       return;
     }
+    case W_STEPS: {
+#if defined(PBL_HEALTH)
+      HealthServiceAccessibilityMask mask =
+          health_service_metric_accessible(HealthMetricStepCount, time_start_of_today(), time(NULL));
+      if (!(mask & HealthServiceAccessibilityMaskAvailable)) { snprintf(out, out_sz, "--"); return; }
+      int steps = (int)health_service_sum_today(HealthMetricStepCount);
+      if (steps < 10000) snprintf(out, out_sz, "%d", steps);
+      else snprintf(out, out_sz, "%d.%dk", steps / 1000, (steps % 1000) / 100);
+#else
+      snprintf(out, out_sz, "--");
+#endif
+      return;
+    }
     case W_NEXT_SUN: {
       int sr = s_sunrise;
       int ss = s_sunset;
@@ -854,6 +863,17 @@ static void icon_hourglass(GContext *ctx, int x, int cy, GColor c) {
   graphics_draw_line(ctx, GPoint(x + 9, cy - 5), GPoint(x + 3, cy + 5));
 }
 
+// Two footprints, the right one a step ahead.
+static void icon_steps(GContext *ctx, int x, int cy, GColor c) {
+  graphics_context_set_fill_color(ctx, c);
+  // left foot: sole + heel
+  graphics_fill_rect(ctx, GRect(x + 1, cy - 3, 4, 5), 2, GCornersAll);
+  graphics_fill_rect(ctx, GRect(x + 2, cy + 3, 3, 2), 1, GCornersAll);
+  // right foot, higher
+  graphics_fill_rect(ctx, GRect(x + 7, cy - 6, 4, 5), 2, GCornersAll);
+  graphics_fill_rect(ctx, GRect(x + 7, cy, 3, 2), 1, GCornersAll);
+}
+
 // Half sun on the horizon with an arrow: up for sunrise, down for sunset.
 static void icon_sun(GContext *ctx, int x, int cy, GColor c, bool rise) {
 #ifdef PBL_COLOR
@@ -885,6 +905,7 @@ static void draw_widget_icon(GContext *ctx, int type, int x, int cy, GColor c) {
     case W_DIGITAL_12: case W_DIGITAL_24: icon_clock(ctx, x, cy, c); break;
     case W_NEXT_EVENT: icon_calendar(ctx, x, cy, c, true); break;
     case W_TIME_TO_NEXT: icon_hourglass(ctx, x, cy, c); break;
+    case W_STEPS: icon_steps(ctx, x, cy, c); break;
     case W_NEXT_SUN: {
       time_t now = time(NULL);
       struct tm *lt = localtime(&now);
