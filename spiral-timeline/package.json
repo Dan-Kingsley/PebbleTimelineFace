@@ -39,7 +39,7 @@
       "CFG_SLOT_LEFT",
       "CFG_SLOT_RIGHT",
       "CFG_SLOT_BOTTOM",
-      "CFG_EVENTS",
+      "CALENDAR_EVENTS",
       "CFG_USE_24H",
       "CFG_SHOW_SECONDS"
     ],
@@ -47,14 +47,25 @@
       "media": []
     },
     "usesPermissions": [
-      "Location",
+      {
+        "name": "Calendar",
+        "reason": "To show your upcoming events on the dial",
+        "required": false
+      },
+      {
+        "name": "Location",
+        "reason": "To get sunrise, sunset and rain for where you are",
+        "required": false
+      },
       {
         "name": "Internet",
         "parameters": {
           "domains": [
             "api.open-meteo.com"
           ]
-        }
+        },
+        "reason": "To get the forecast",
+        "required": false
       }
     ]
   }

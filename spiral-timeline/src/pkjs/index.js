@@ -1,3 +1,37 @@
+// ---- AppMessage queue: the watch takes one message at a time ----
+var sendQueue = [];
+var sending = false;
+
+function sendMessage(dict, label) {
+  sendQueue.push({ dict: dict, label: label, tries: 0 });
+  pumpQueue();
+}
+
+function pumpQueue() {
+  if (sending || sendQueue.length === 0) return;
+  sending = true;
+  var item = sendQueue[0];
+  Pebble.sendAppMessage(item.dict,
+    function() {
+      console.log(item.label + ' sent');
+      sendQueue.shift();
+      sending = false;
+      pumpQueue();
+    },
+    function() {
+      item.tries++;
+      sending = false;
+      if (item.tries >= 3) {
+        console.log(item.label + ' send failed');
+        sendQueue.shift();
+        pumpQueue();
+      } else {
+        setTimeout(pumpQueue, 1000 * item.tries);
+      }
+    }
+  );
+}
+
 var xhrRequest = function (url, type, callback) {
   var xhr = new XMLHttpRequest();
   xhr.onload = function () { callback(null, this.responseText); };
@@ -67,10 +101,7 @@ function locationSuccess(pos) {
         'CONDITIONS': cond
       };
       console.log('Sun ' + sunrise + '-' + sunset + ' rain=' + rainSlots);
-      Pebble.sendAppMessage(dictionary,
-        function() { console.log('Weather sent'); },
-        function(e) { console.log('Send failed'); }
-      );
+      sendMessage(dictionary, 'Weather');
     } catch (ex) {
       console.log('Parse error: ' + ex);
     }
@@ -95,8 +126,7 @@ function getStoredConfig() {
   if (!raw) {
     return {
       hand: '1', marker: '1', thickness: 10, fade: 60,
-      slotTop: '2', slotMid: '0', slotLeft: '1', slotRight: '9', slotBottom: '4',
-      events: '09:00-10:00:Standup;12:00-13:00:Lunch;15:00-16:00:Review'
+      slotTop: '2', slotMid: '0', slotLeft: '1', slotRight: '9', slotBottom: '4'
     };
   }
   try { return JSON.parse(raw); } catch(e) { return {}; }
@@ -126,7 +156,7 @@ function buildConfigUrl() {
     '<label>Left widget<select id="slotLeft"></select></label>' +
     '<label>Right widget<select id="slotRight"></select></label>' +
     '<label>Bottom widget<select id="slotBottom"></select></label>' +
-    '<label>Events <span class="small">(HH:MM-HH:MM:Title; separated)</span><input id="events" type="text" value=""></label>' +
+    '<p class="small">Events come from your phone\'s calendars (Pebble app 2.0 or later). Choose which calendars in the Pebble app.</p>' +
     '<button id="save">Save</button>' +
     '<script>' +
     'var opts=[["0","Empty"],["1","Battery %"],["2","Date"],["3","Day of week"],["4","Day + date"],["5","Digital 12h"],["6","Digital 24h"],["7","Next event"],["8","Time to next event"],["9","Next sunrise/sunset"]];' +
@@ -136,9 +166,8 @@ function buildConfigUrl() {
     'function setv(id,v){var e=document.getElementById(id); if(e) e.value=String(v);}'+
     'setv("hand",cfg.hand);setv("marker",cfg.marker);setv("thickness",cfg.thickness);setv("fade",cfg.fade);' +
     'setv("slotTop",cfg.slotTop);setv("slotMid",cfg.slotMid);setv("slotLeft",cfg.slotLeft);setv("slotRight",cfg.slotRight);setv("slotBottom",cfg.slotBottom);' +
-    'setv("events",cfg.events||"");' +
     'document.getElementById("save").onclick=function(){' +
-    'var out={hand:hand.value,marker:marker.value,thickness:thickness.value,fade:fade.value,slotTop:slotTop.value,slotMid:slotMid.value,slotLeft:slotLeft.value,slotRight:slotRight.value,slotBottom:slotBottom.value,events:events.value};' +
+    'var out={hand:hand.value,marker:marker.value,thickness:thickness.value,fade:fade.value,slotTop:slotTop.value,slotMid:slotMid.value,slotLeft:slotLeft.value,slotRight:slotRight.value,slotBottom:slotBottom.value};' +
     'location.href="pebblejs://close#"+encodeURIComponent(JSON.stringify(out));' +
     '};' +
     '</script></body></html>';
@@ -163,15 +192,139 @@ Pebble.addEventListener('webviewclosed', function(e) {
     'CFG_SLOT_MID': parseInt(cfg.slotMid, 10) || 0,
     'CFG_SLOT_LEFT': parseInt(cfg.slotLeft, 10) || 0,
     'CFG_SLOT_RIGHT': parseInt(cfg.slotRight, 10) || 0,
-    'CFG_SLOT_BOTTOM': parseInt(cfg.slotBottom, 10) || 0,
-    'CFG_EVENTS': cfg.events || ''
+    'CFG_SLOT_BOTTOM': parseInt(cfg.slotBottom, 10) || 0
   };
-  Pebble.sendAppMessage(dict, function(){ console.log('config sent'); }, function(){ console.log('config send fail'); });
+  sendMessage(dict, 'Config');
 });
+
+// ---- Calendar: the Pebble app's built-in calendar/event plugin source ----
+// Pebble apps can't read the phone's calendar directly; the Pebble mobile app
+// (2.0+) publishes upcoming events from the calendars enabled in its settings
+// as the "calendar/event" source. See
+// https://developer.repebble.com/guides/plugins/preview/
+var MAX_EVENTS = 8;          // matches MAX_EVENTS in main.c
+var TITLE_MAX_BYTES = 15;    // Event.title is char[16]
+var WIRE_MAX_BYTES = 250;    // one persist string on the watch (256 incl. NUL)
+var KEEP_ENDED_MS = 3 * 60 * 60 * 1000; // the ring fades events out for up to 3h
+var lastCalendarWire = null;
+var calendarEvents = [];     // [{s, e, t}] in ms, from the latest update
+var recentlyEnded = loadRecentlyEnded();
+
+function loadRecentlyEnded() {
+  try { return JSON.parse(localStorage.getItem('calRecentlyEnded')) || []; } catch (e) { return []; }
+}
+
+function utf8Bytes(str) {
+  return unescape(encodeURIComponent(str)).length;
+}
+
+// Shorten to maxBytes of UTF-8 without cutting a character in half.
+function utf8Truncate(str, maxBytes) {
+  var out = '';
+  var chars = Array.from(str);
+  for (var i = 0; i < chars.length; i++) {
+    if (utf8Bytes(out + chars[i]) > maxBytes) break;
+    out += chars[i];
+  }
+  return out;
+}
+
+function eventKey(ev) { return ev.s + '|' + ev.t; }
+
+function eventsFromEnvelope(envelope) {
+  var out = [];
+  var instances = (envelope && envelope.instances) || [];
+  for (var i = 0; i < instances.length; i++) {
+    var p = instances[i].properties || {};
+    if (p.all_day && p.all_day.boolean && p.all_day.boolean.value) continue; // no time to draw
+    var s = p.starts_at && p.starts_at.timestamp && p.starts_at.timestamp.value;
+    var e = p.ends_at && p.ends_at.timestamp && p.ends_at.timestamp.value;
+    if (typeof s !== 'number' || typeof e !== 'number' || e <= s) continue;
+    var title = (p.name && p.name.shortText && p.name.shortText.text) || '';
+    out.push({ s: s * 1000, e: e * 1000, t: title });
+  }
+  return out;
+}
+
+// The plugin only lists events that haven't ended. Keep ones that just ended so
+// the ring can fade them out; an event that vanished before its end was deleted.
+function updateRecentlyEnded(previous, current, now) {
+  var stillListed = {};
+  current.forEach(function(ev) { stillListed[eventKey(ev)] = true; });
+  var kept = {};
+  recentlyEnded.concat(previous).forEach(function(ev) {
+    if (stillListed[eventKey(ev)]) return;
+    if (ev.e <= now && ev.e > now - KEEP_ENDED_MS) kept[eventKey(ev)] = ev;
+  });
+  recentlyEnded = Object.keys(kept).map(function(k) { return kept[k]; });
+  try { localStorage.setItem('calRecentlyEnded', JSON.stringify(recentlyEnded)); } catch (e) {}
+}
+
+// Wire format parsed by parse_events_string() in main.c:
+//   "<base>;<start>-<end>:<title>;..."  base = Unix minutes, times = minutes after base
+function buildCalendarWire(upcoming, ended, now) {
+  upcoming = upcoming.slice().sort(function(a, b) { return a.s - b.s; });
+  ended = ended.slice().sort(function(a, b) { return b.e - a.e; }); // most recent first
+  var picked = upcoming.slice(0, MAX_EVENTS);
+  picked = picked.concat(ended.slice(0, MAX_EVENTS - picked.length));
+  picked.sort(function(a, b) { return a.s - b.s; });
+
+  var base = Math.floor(now / 60000) - 12 * 60; // the dial shows 12h back at most
+  function wire(list) {
+    return base + ';' + list.map(function(ev) {
+      var s = Math.max(0, Math.floor(ev.s / 60000) - base);
+      var e = Math.max(s + 1, Math.ceil(ev.e / 60000) - base);
+      var t = utf8Truncate(ev.t.replace(/[;\s]+/g, ' ').trim(), TITLE_MAX_BYTES).trim();
+      return s + '-' + e + ':' + t;
+    }).join(';');
+  }
+  var out = wire(picked);
+  while (utf8Bytes(out) > WIRE_MAX_BYTES && picked.length > 0) {
+    // drop the furthest-away event until it fits
+    var far = 0;
+    for (var i = 1; i < picked.length; i++) {
+      if (Math.abs(picked[i].s - now) > Math.abs(picked[far].s - now)) far = i;
+    }
+    picked.splice(far, 1);
+    out = wire(picked);
+  }
+  return out;
+}
+
+function onCalendarData(envelope) {
+  var now = Date.now();
+  var current = eventsFromEnvelope(envelope);
+  updateRecentlyEnded(calendarEvents, current, now);
+  calendarEvents = current;
+  var wire = buildCalendarWire(current, recentlyEnded, now);
+  if (wire === lastCalendarWire) return;
+  lastCalendarWire = wire;
+  console.log('Calendar: ' + current.length + ' upcoming, ' + recentlyEnded.length + ' recently ended');
+  sendMessage({ 'CALENDAR_EVENTS': wire }, 'Calendar');
+}
+
+function subscribeToCalendar() {
+  if (typeof Pebble.subscribeToSource !== 'function') {
+    console.log('Calendar: needs Pebble app 2.0 or later (no Pebble.subscribeToSource)');
+    return;
+  }
+  Pebble.subscribeToSource({
+    category: 'calendar',
+    item: 'event',
+    properties: ['name', 'starts_at', 'ends_at', 'all_day'],
+    limit: 30, // all-day events are skipped, so ask for more than we draw
+    onData: onCalendarData,
+    onError: function(err) {
+      // PERMISSION_DENIED until the user allows Calendar; the subscription keeps going.
+      console.log('Calendar: ' + (err && err.code) + ' ' + (err && err.message));
+    }
+  });
+}
 
 Pebble.addEventListener('ready', function() {
   console.log('Spiral Timeline JS ready');
   getWeather();
+  subscribeToCalendar();
 });
 
 Pebble.addEventListener('appmessage', function(e) {

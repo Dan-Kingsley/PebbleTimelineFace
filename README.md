@@ -6,6 +6,16 @@ are night, and stripes mark rain in the forecast. Segments fade in as the hour
 hand gets close and fade out after it passes. Weather, sunrise and sunset come
 from PebbleKit JS.
 
+The inner ring shows events from your phone's calendars. Pebble apps can't read
+the calendar directly, so the face uses the Pebble mobile app's built-in
+`calendar/event` [plugin source](https://developer.repebble.com/guides/plugins/preview/):
+
+- Needs Pebble app 2.0 or later and the **Calendar** permission (asked on install).
+- Which calendars are included is set in the Pebble app's calendar settings.
+- All-day events are skipped; the next 8 timed events are kept on the watch, so
+  they still show when the phone is out of range.
+- The "Next event" and "Time to next event" widgets use the same data.
+
 ## Screenshots
 
 | | Emery (Pebble Time 2) | Gabbro (Pebble Round 2) |

@@ -27,7 +27,8 @@ typedef enum {
 #define PKEY_SUNRISE 20
 #define PKEY_SUNSET 21
 #define PKEY_RAIN 22
-#define PKEY_EVENTS 23
+#define PKEY_EVENTS 23     // old manually entered "HH:MM-HH:MM:Title" list; deleted on load
+#define PKEY_CAL_EVENTS 26 // calendar events, in the CALENDAR_EVENTS wire format
 #define PKEY_TEMP 24
 #define PKEY_COND 25
 
@@ -41,9 +42,12 @@ typedef struct {
 
 static Settings s_settings;
 
+// A calendar event from the phone (PebbleKit JS reads the Pebble app's built-in
+// calendar/event plugin source). Times are absolute so a stored event never
+// reappears on a later day.
 typedef struct {
-  int16_t start_min; // minutes from midnight
-  int16_t end_min;
+  time_t start;
+  time_t end;
   char title[16];
   GColor color;
 } Event;
@@ -129,48 +133,75 @@ static GColor event_color_for_index(int idx) {
 #endif
 }
 
-static int parse_hhmm(const char *s) {
-  if (!s || !isdigit((unsigned char)s[0]) || !isdigit((unsigned char)s[1]) || s[2] != ':' ||
-      !isdigit((unsigned char)s[3]) || !isdigit((unsigned char)s[4])) return -1;
-  int hh = (s[0]-'0')*10 + (s[1]-'0');
-  int mm = (s[3]-'0')*10 + (s[4]-'0');
-  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return -1;
-  return hh*60 + mm;
+// Copy at most dst_sz-1 bytes without splitting a UTF-8 character.
+static void copy_utf8(char *dst, size_t dst_sz, const char *src) {
+  size_t n = strlen(src);
+  if (n > dst_sz - 1) {
+    n = dst_sz - 1;
+    while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) n--; // back off a continuation byte
+  }
+  memcpy(dst, src, n);
+  dst[n] = '\0';
 }
 
+// Reads an unsigned decimal number; returns false if there are no digits.
+static bool read_uint(char **p, long *out) {
+  if (!isdigit((unsigned char)**p)) return false;
+  long v = 0;
+  while (isdigit((unsigned char)**p)) { v = v * 10 + (**p - '0'); (*p)++; }
+  *out = v;
+  return true;
+}
+
+// CALENDAR_EVENTS wire format (built by src/pkjs/index.js, <= 255 bytes so it
+// fits one persist string):
+//   "<base>;<start>-<end>:<title>;<start>-<end>:<title>;..."
+// <base> is Unix time in minutes; <start>/<end> are minutes after <base>.
+// Titles never contain ';'.
 static void parse_events_string(const char *str) {
   s_event_count = 0;
   if (!str || !str[0]) return;
-  char buf[160];
+  char buf[PERSIST_STRING_MAX_LENGTH];
   strncpy(buf, str, sizeof(buf)-1);
   buf[sizeof(buf)-1] = '\0';
   char *p = buf;
+  long base;
+  if (!read_uint(&p, &base) || *p != ';') return; // not this format (e.g. the old manual list)
+  p++;
   while (*p && s_event_count < MAX_EVENTS) {
-    while (*p == ' ' || *p == ';') p++;
-    if (!*p) break;
     char *seg = p;
     while (*p && *p != ';') p++;
     if (*p == ';') { *p = '\0'; p++; }
-    // trim trailing spaces
-    char *endp = seg + strlen(seg);
-    while (endp > seg && (endp[-1] == ' ')) { endp--; *endp = '\0'; }
-    if (strlen(seg) >= 11 && seg[5] == '-') {
-      int start = parse_hhmm(seg);
-      int endm = parse_hhmm(seg + 6);
-      if (start >= 0 && endm >= 0) {
-        const char *title = "";
-        if (strlen(seg) > 11 && seg[11] == ':') title = seg + 12;
-        else if (strlen(seg) > 12 && seg[12] == ':') title = seg + 13;
-        Event *e = &s_events[s_event_count];
-        e->start_min = (int16_t)start;
-        e->end_min = (int16_t)endm;
-        strncpy(e->title, title, sizeof(e->title)-1);
-        e->title[sizeof(e->title)-1] = '\0';
-        e->color = event_color_for_index(s_event_count);
-        s_event_count++;
-      }
-    }
+    char *q = seg;
+    long s_off, e_off;
+    if (!read_uint(&q, &s_off) || *q++ != '-' || !read_uint(&q, &e_off) || *q++ != ':') continue;
+    if (e_off <= s_off) continue;
+    Event *e = &s_events[s_event_count];
+    e->start = (time_t)(base + s_off) * 60;
+    e->end = (time_t)(base + e_off) * 60;
+    copy_utf8(e->title, sizeof(e->title), q);
+    // Colour from the title, so an event keeps its colour as others come and go.
+    unsigned int h = 0;
+    for (const char *c = e->title; *c; c++) h = h * 31 + (unsigned char)*c;
+    e->color = event_color_for_index((int)(h % 6));
+    s_event_count++;
   }
+}
+
+// The dial shows a 24h clock face (two 12h laps), so only the 24 hours centred on
+// now can be placed without two days landing on the same spot. Clips the event
+// to [now-12h, now+12h) and returns its ends as minutes of the local day.
+#define DIAL_HALF_WINDOW (12 * 3600)
+static bool event_dial_minutes(const Event *e, time_t now, int *start_min, int *end_min) {
+  time_t s = e->start > now - DIAL_HALF_WINDOW ? e->start : now - DIAL_HALF_WINDOW;
+  time_t en = e->end < now + DIAL_HALF_WINDOW ? e->end : now + DIAL_HALF_WINDOW;
+  if (en <= s) return false;
+  if (en - s >= 2 * DIAL_HALF_WINDOW) en -= 60; // covers the whole dial: keep start != end
+  struct tm *lt = localtime(&s);
+  *start_min = lt->tm_hour * 60 + lt->tm_min;
+  lt = localtime(&en);
+  *end_min = lt->tm_hour * 60 + lt->tm_min;
+  return *start_min != *end_min;
 }
 
 // ---------------- Settings ----------------
@@ -208,11 +239,10 @@ static void settings_load(void) {
     strncpy(s_rain_slots, "000000000000000000000000000000000000000000000000", sizeof(s_rain_slots));
     s_rain_slots[48] = '\0';
   }
-  char evbuf[160] = "";
-  if (persist_exists(PKEY_EVENTS)) {
-    persist_read_string(PKEY_EVENTS, evbuf, sizeof(evbuf));
-  } else {
-    strncpy(evbuf, "09:00-10:00:Standup;12:00-13:00:Lunch;15:00-16:00:Review", sizeof(evbuf)-1);
+  if (persist_exists(PKEY_EVENTS)) persist_delete(PKEY_EVENTS); // manual events are gone
+  char evbuf[PERSIST_STRING_MAX_LENGTH] = "";
+  if (persist_exists(PKEY_CAL_EVENTS)) {
+    persist_read_string(PKEY_CAL_EVENTS, evbuf, sizeof(evbuf));
   }
   parse_events_string(evbuf);
   s_has_weather = persist_exists(PKEY_SUNRISE) && persist_exists(PKEY_SUNSET);
@@ -376,6 +406,15 @@ static void draw_inner_ring(GContext *ctx, GRect bounds, GPoint center, int now_
   int outer_r = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) / 2 - 2;
   // inner track sits inside outer track (which uses 2 laps)
   int track_offset = 2 * (thickness + 2) + 2;
+
+  // Where each event sits on the dial right now (minutes of day), or not at all.
+  time_t now = time(NULL);
+  int ev_s[MAX_EVENTS], ev_e[MAX_EVENTS];
+  bool ev_on[MAX_EVENTS];
+  for (int i = 0; i < s_event_count; i++) {
+    ev_on[i] = event_dial_minutes(&s_events[i], now, &ev_s[i], &ev_e[i]);
+  }
+
   for (int lap = 0; lap < 2; lap++) {
     int lap_start = lap * 720;
     int lap_end = lap_start + 720;
@@ -388,10 +427,10 @@ static void draw_inner_ring(GContext *ctx, GRect bounds, GPoint center, int now_
     // background faint track
     // draw events
     for (int i = 0; i < s_event_count; i++) {
+      if (!ev_on[i]) continue;
       Event *e = &s_events[i];
-      int es = mod1440(e->start_min);
-      int ee = mod1440(e->end_min);
-      if (es == ee) continue;
+      int es = ev_s[i];
+      int ee = ev_e[i];
       // produce one or two intervals in [0,1440)
       int intervals[2][2];
       int ic = 0;
@@ -429,8 +468,9 @@ static void draw_inner_ring(GContext *ctx, GRect bounds, GPoint center, int now_
       // only draw base where no event? skip for simplicity - events overlay; but base helps empty areas
       bool covered = false;
       for (int i = 0; i < s_event_count && !covered; i++) {
-        int es = mod1440(s_events[i].start_min);
-        int ee = mod1440(s_events[i].end_min);
+        if (!ev_on[i]) continue;
+        int es = ev_s[i];
+        int ee = ev_e[i];
         if (es < ee) { if (mid >= es && mid < ee) covered = true; }
         else { if (mid >= es || mid < ee) covered = true; }
       }
@@ -670,22 +710,22 @@ static void format_time_hm(int minutes, bool use_24h, char *out, size_t out_sz) 
   }
 }
 
-static Event *find_next_event(int now_min) {
-  int best_d = 20000;
+// The event in progress, else the soonest one starting within 24h.
+static Event *find_next_event(time_t now) {
   Event *best = NULL;
   for (int i = 0; i < s_event_count; i++) {
-    int s = mod1440(s_events[i].start_min);
-    int d = forward_diff(now_min, s);
-    if (d == 0) d = 0; // happening now-ish
-    // consider ongoing as next/current
-    int eend = mod1440(s_events[i].end_min);
-    bool ongoing = false;
-    if (s < eend) ongoing = (now_min >= s && now_min < eend);
-    else ongoing = (now_min >= s || now_min < eend);
-    if (ongoing) return &s_events[i];
-    if (d < best_d) { best_d = d; best = &s_events[i]; }
+    Event *e = &s_events[i];
+    if (e->end <= now || e->start >= now + 24 * 3600) continue;
+    if (e->start <= now) return e; // ongoing
+    if (!best || e->start < best->start) best = e;
   }
   return best;
+}
+
+// "45m" or "3h05"
+static void format_duration(int minutes, char *out, size_t out_sz) {
+  if (minutes < 60) snprintf(out, out_sz, "%dm", minutes);
+  else snprintf(out, out_sz, "%dh%02d", minutes / 60, minutes % 60);
 }
 
 static void get_widget_text(int type, struct tm *t, char *out, size_t out_sz) {
@@ -714,25 +754,22 @@ static void get_widget_text(int type, struct tm *t, char *out, size_t out_sz) {
       snprintf(out, out_sz, "%02d:%02d", t->tm_hour, t->tm_min);
       return;
     case W_NEXT_EVENT: {
-      Event *e = find_next_event(now);
-      if (e) snprintf(out, out_sz, "%.10s", e->title[0] ? e->title : "Event");
-      else snprintf(out, out_sz, "No evt");
+      Event *e = find_next_event(time(NULL));
+      if (e) snprintf(out, out_sz, "%s", e->title[0] ? e->title : "Event");
+      else snprintf(out, out_sz, "No events");
       return;
     }
     case W_TIME_TO_NEXT: {
-      Event *e = find_next_event(now);
+      time_t now_t = time(NULL);
+      Event *e = find_next_event(now_t);
       if (!e) { snprintf(out, out_sz, "--"); return; }
-      int s = mod1440(e->start_min);
-      int eend = mod1440(e->end_min);
-      bool ongoing = false;
-      if (s < eend) ongoing = (now >= s && now < eend);
-      else ongoing = (now >= s || now < eend);
-      if (ongoing) {
-        int left = forward_diff(now, eend);
-        snprintf(out, out_sz, "%dm left", left);
+      char d[12];
+      if (e->start <= now_t) {
+        format_duration((int)((e->end - now_t + 59) / 60), d, sizeof(d));
+        snprintf(out, out_sz, "%s left", d);
       } else {
-        int d = forward_diff(now, s);
-        snprintf(out, out_sz, "in %dm", d);
+        format_duration((int)((e->start - now_t + 59) / 60), d, sizeof(d));
+        snprintf(out, out_sz, "in %s", d);
       }
       return;
     }
@@ -834,8 +871,11 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_stroke_width(ctx, 1);
 
   time_t temp = time(NULL);
-  struct tm *t = localtime(&temp);
-  if (!t) return;
+  // Copy: localtime() returns a shared struct that event_dial_minutes() reuses.
+  struct tm *lt = localtime(&temp);
+  if (!lt) return;
+  struct tm now_tm = *lt;
+  struct tm *t = &now_tm;
   int now_min = minutes_now(t);
 
   draw_outer_ring(ctx, bounds, center, now_min);
@@ -901,14 +941,13 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
   Tuple *t_bottom = dict_find(iter, MESSAGE_KEY_CFG_SLOT_BOTTOM);
   if (t_bottom) { s_settings.slot[4] = tuple_int(t_bottom); config_changed = true; }
 
-  Tuple *t_events = dict_find(iter, MESSAGE_KEY_CFG_EVENTS);
-  if (t_events) {
-    char buf[160];
+  Tuple *t_events = dict_find(iter, MESSAGE_KEY_CALENDAR_EVENTS);
+  if (t_events && t_events->type == TUPLE_CSTRING) {
+    char buf[PERSIST_STRING_MAX_LENGTH];
     strncpy(buf, t_events->value->cstring, sizeof(buf)-1);
     buf[sizeof(buf)-1] = '\0';
-    persist_write_string(PKEY_EVENTS, buf);
+    persist_write_string(PKEY_CAL_EVENTS, buf);
     parse_events_string(buf);
-    config_changed = true;
   }
 
   Tuple *t_sunrise = dict_find(iter, MESSAGE_KEY_SUNRISE);
